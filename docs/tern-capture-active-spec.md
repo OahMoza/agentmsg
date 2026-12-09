@@ -99,4 +99,4 @@
 
 结论：§8 的「0.8.3 已修」是**必要非充分**——omp 侧渲染模式独立决定帧可见性。排查 capture 为空时，确认 tern 版本之外还要确认 omp 当前渲染形态。
 
-**capture 使用纪律**已泛化为编排器通用制度：信箱管内容、静默门管完成、读屏只排障、监控走事件流——机制与工具映射（tern/herdr 通用）见 `docs/observation-discipline.md`。
+**capture 使用纪律**已泛化为编排器通用制度：信箱管内容、静默门管完成、读屏只排障、监控走事件流——机制与工具映射（tern/herdr 通用）见 `observation-discipline.md`。

@@ -46,7 +46,7 @@
 
 ## 5. 差异与风险清单
 
-1. **omp 捕获不可见**：原生交互模式下 `tern capture` 恒为 0 字节（见 `../omp-capture-issue.md`；TUI 形态可见）。影响：watcher 的审批词表安检（`pane_unsafe`）对 omp 空转，无法拦截审批框——投递纪律只能靠 `tern wait --until idle` 静默门。
+1. **omp 捕获不可见**：原生交互模式下 `tern capture` 恒为 0 字节（见 `omp-capture-issue.md`；TUI 形态可见）。影响：watcher 的审批词表安检（`pane_unsafe`）对 omp 空转，无法拦截审批框——投递纪律只能靠 `tern wait --until idle` 静默门。
 2. **grok 残留叠加**：第一次 paste 未提交时，第二次 paste 会追加到同一 composer（TC-05 实测拼接成一条消息）。若编排方重试投递，agent 会收到两条指令粘连的文本。建议：重发前先 `capture` 确认 composer 为空，或先 `keys esc` 清空。
 3. **watcher 静默门**：`deliver_one` 原用 `--timeout 3`，刚活跃过的 pane 易被误判「疑似忙」而 skip，消息长期留 pending（本次排查的根因，已改 10s，见 PR #1）。
 4. **绑定漂移**：`register --block` 的 block id 随 pane 关闭失效；新 pane 必须重新注册。
@@ -78,5 +78,5 @@ tern close <block>
 ## 7. 相关
 
 - 静默门修复：PR #1（`fix/quiet-gate-timeout`）
-- omp 捕获问题档案：`../omp-capture-issue.md`
-- 观测纪律：`../../skills/tern/SKILL.md`
+- omp 捕获问题档案：`omp-capture-issue.md`
+- 观测纪律：`../skills/tern/SKILL.md`

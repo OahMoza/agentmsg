@@ -1,7 +1,7 @@
 # agentmsg 方案：项目内智能体信箱（SQLite 单文件，零依赖）
 
 > 版本：**v2.1（2026-10-15 可靠性评审后）**，交付物：`agentmsg.py`（单文件，仅 Python 标准库）+ `tests/test_agentmsg.py`（28 项回归）
-> 配套：tern 编排 skill（`.claude/skills/tern/SKILL.md`）
+> 配套：tern 编排 skill（`skills/tern/SKILL.md`）
 
 ---
 
@@ -42,10 +42,10 @@ graph LR
 机制的一切操作（SOP）都踩在这五条承诺上；违反任何一条，对应链路即失效。
 
 1. **DB 是唯一真相**——任何组件（agent/pane/宿主机）都可以死；状态判定 = 表里的事实 + 时间差，重启后真相互原，不靠任何进程的记忆。
-2. **屏幕不是契约**——内容回收只认落库记录（`read/inbox/wait`）；读屏（capture / agent read）是按需排障工具，不是监控，也不作为工作证据（可见性与功能解耦，详见 `docs/observation-discipline.md`）。
+2. **屏幕不是契约**——内容回收只认落库记录（`read/inbox/wait`）；读屏（capture / agent read）是按需排障工具，不是监控，也不作为工作证据（可见性与功能解耦，详见 `observation-discipline.md`）。
 3. **落库即完成**——消息写入即送达成功，与收件方当前状态完全解耦；这是水位线异步消费（§5.5）与忙态缓冲的根据。
 4. **回执是可选层**——`send` 底座是数据报（§5.4）；`wait/reply/thread` 是按需建筑，不需要反馈就别建。
-5. **忙时注入 = 事故**——向 pane 打字前必须过安检：最小门 = `tern wait --until idle` 静默门（走输出流）+ 已知审批文案检查（对有审批框的 agent 生效）。两者都是启发式，不证明目标空闲、不在审批或安全；结果与完成以信箱回执为准（详见 `docs/observation-discipline.md`）。
+5. **忙时注入 = 事故**——向 pane 打字前必须过安检：最小门 = `tern wait --until idle` 静默门（走输出流）+ 已知审批文案检查（对有审批框的 agent 生效）。两者都是启发式，不证明目标空闲、不在审批或安全；结果与完成以信箱回执为准（详见 `observation-discipline.md`）。
 
 本体词汇表 = §3 表结构 + §5.5 模式清单；SOP 时序展开 = 两个 skill 的黄金集（G1–G10）。名词归本体，动词归时序——文档按此分工，不互相复述。
 

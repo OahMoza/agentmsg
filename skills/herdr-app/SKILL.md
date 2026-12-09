@@ -45,8 +45,8 @@ watcher 每轮做同一件事：原子认领一封 pending → `hc get <t> --jso
 ## 3. 回执与话术（三个 transport 共用）
 
 - 请求-回执路径：收件方 `read <id>` → 干活并 `reply <id> "结果"` → `done <id> --by <我>`；结果回收走信箱，不靠 `hc read` 读屏（读屏是排障工具，见 `docs/observation-discipline.md`）。单向通知按本节的 UDP 语义条目走例外，不回信。
-- 派活正文写四要素：做什么 / 完成后怎么交 / **谁消费后续回信** / 水位线与线程约定。脚本名、CLI、终端地址都不进话术，**也不写死 msg id**（发送时 id 还没定，收件方按通知里的 id 自己取信）。手工用 `hc send` 叫醒时只发一行：`有新消息：#<id>，请查收信箱，按信里说的做`。模板见 `agentmsg-方案.md` §5.6。
-- **单向通知（UDP 语义）**：`--kind notify` 发完即走，不 `wait`、不查回执；接收方 `read` 后不回信，可 `done <id> --by <我>` 清 pending。详见 `agentmsg-方案.md` §5.4。
+- 派活正文写四要素：做什么 / 完成后怎么交 / **谁消费后续回信** / 水位线与线程约定。脚本名、CLI、终端地址都不进话术，**也不写死 msg id**（发送时 id 还没定，收件方按通知里的 id 自己取信）。手工用 `hc send` 叫醒时只发一行：`有新消息：#<id>，请查收信箱，按信里说的做`。模板见 `docs/agentmsg-方案.md` §5.6。
+- **单向通知（UDP 语义）**：`--kind notify` 发完即走，不 `wait`、不查回执；接收方 `read` 后不回信，可 `done <id> --by <我>` 清 pending。详见 `docs/agentmsg-方案.md` §5.4。
 - **按消息 ID 去重**：提交超时或 watcher 重启可能带来重复通知；重复通知不是第二次任务授权。
 - 收口用 `wait <我> --after-id <发出的 msg id> [--thread ...]`，水位线防跨任务串信。
 
@@ -62,4 +62,4 @@ watcher 每轮做同一件事：原子认领一封 pending → `hc get <t> --jso
 
 - 冒烟：`python -B -m unittest tests.test_agentmsg_hc -v`（全 mock，不碰真实终端）；真实回环须在用户许可的临时终端做。
 - 实时权威：`hc --skill`、`hc <命令> --help`、`herdr-app --skill`、`herdr-app commands`、`~/.config/herdr-app/AGENTS.md`。
-- 仓库内：`docs/deliver-adapter-spec.md`（适配器契约）、`docs/observation-discipline.md`（读屏纪律）、`agentmsg-方案.md` §5.4/§5.6、`skills/tern/SKILL.md`（黄金集 G1–G10，协议部分通用）、`skills/herdr/SKILL.md`（旧 CLI，勿混用）。
+- 仓库内：`docs/deliver-adapter-spec.md`（适配器契约）、`docs/observation-discipline.md`（读屏纪律）、`docs/agentmsg-方案.md` §5.4/§5.6、`skills/tern/SKILL.md`（黄金集 G1–G10，协议部分通用）、`skills/herdr/SKILL.md`（旧 CLI，勿混用）。

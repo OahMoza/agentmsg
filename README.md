@@ -115,7 +115,7 @@ npx skills add OahMoza/agentmsg -g -y  # 装到用户级，免确认
 
 ## 设计文档
 
-见 [agentmsg-方案.md](agentmsg-方案.md)。
+见 [docs/agentmsg-方案.md](docs/agentmsg-方案.md)。
 
 ## Herdr app 适配（新版：herdr-app + hc）
 
