@@ -48,7 +48,7 @@ tern capture <id>                                                         # 必�
 
 capture 后判定：
 
-- 出现**审批/提问框**（"Do you want"、`❯` 选项行、"allow"、"approve"、行首 `?` 等）：**不要发任何按键**，把界面内容报给用户决定。
+- 出现**审批/提问框**（"Do you want"、`❯` 选项行、"allow"、"approve"、行首 `?` 等）：**不要发任何按键**，把界面内容报给用户决定。新目录的启动确认屏（claude 的「是否信任此文件夹」「Bypass 权限风险」，特征 `Quick safety check` / `I trust this folder` / `Yes, I accept`）同样算审批界面——watcher 会暂缓投递，由用户先确认。
 - 出现完整回答且回到空闲提示符：完成，读结果交付。
 - 仍在转圈/输出半截：回到 `wait` 继续等，直到 `--timeout`。
 

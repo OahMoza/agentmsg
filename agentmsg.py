@@ -23,6 +23,10 @@ TERN = os.environ.get("AGENTMSG_TERN", "tern")  # 测试钩子：可指向 stub
 APPROVAL_MARKERS = (  # 启发式安检清单（tern skill 的 capture 判定纪律）；漏报不保证，宁跳过
     "do you want", "allow", "approve", "(y/n)", "[y/n]",
     "yes/no", "❯ 1.", "esc to",
+    # 启动确认屏（claude 2.1.337 全新目录实测）：文件夹信任 / bypass 风险两道确认。
+    # 只收成句特征；裸 "permission"/"bypass" 会误杀常驻状态栏 "bypass permissions on"。
+    "quick safety check", "i trust this folder", "yes, i accept",
+    "accept all responsibility",
 )  # 不含裸 "❯"：omp 空闲提示符就是 ❯，裸匹配会把 omp 投递永久卡死（实测）；
    # 也不含裸 "permission"：claude 常态状态栏 "bypass permissions on" 会误杀。
    # "❯ 1." 是 claude 审批框选项行（❯ 1. Yes）的精确特征。

@@ -307,6 +307,29 @@ class TestTernSafety(Base):
         self.assertEqual(self.sql("SELECT status FROM messages WHERE id=1")[0]["status"], "pending")
         self.assertIn("暂缓", err)
 
+    def test_claude_folder_trust_dialog_skips_delivery(self):
+        self._assert_dialog_skipped(
+            " Quick safety check: Is this a project you created or one you trust?\n"
+            " ❯ No, exit\n   Yes, I trust this folder\n"
+            " Enter to confirm · Esc to cancel")
+
+    def test_claude_bypass_dialog_skips_delivery(self):
+        self._assert_dialog_skipped(
+            " By proceeding, you accept all responsibility for actions taken while\n"
+            " running in Bypass Permissions mode.\n"
+            " ❯ No, exit\n   Yes, I accept\n Enter to confirm · Esc to cancel")
+
+    def _assert_dialog_skipped(self, capture_text):
+        self.call("init")
+        self.reg("tester", block=111)
+        self.send("dev", "tester", "任务A")
+        fake = FakeTern(capture_text=capture_text)
+        with mock.patch.object(am.subprocess, "run", fake):
+            _, err = self.call("watch", "tester", "--once")
+        self.assertEqual(fake.sends(), [])  # 一个键都没打
+        self.assertEqual(self.sql("SELECT status FROM messages WHERE id=1")[0]["status"], "pending")
+        self.assertIn("暂缓", err)
+
     def test_busy_pane_skips_delivery(self):
         """静默门：agent 输出未静默（干活中）→ 暂缓投递，对备用屏 TUI 也生效。"""
         self.call("init")
@@ -344,9 +367,13 @@ class TestTernSafety(Base):
         self.assertIn("退回队列", err)
 
     def test_marker_function(self):
-        for t in ("Do you want to proceed?", "❯ 1. Yes", "approve this?", "(y/n)", "esc to interrupt"):
+        for t in ("Do you want to proceed?", "❯ 1. Yes", "approve this?", "(y/n)", "esc to interrupt",
+                  "Quick safety check: Is this a project you created?",
+                  "Yes, I trust this folder", "Yes, I accept",
+                  "you accept all responsibility for actions taken"):
             self.assertTrue(am.pane_unsafe(t), t)
         for t in ("build finished in 3s", "$ ", "PS C:\\>", "main*", "bypass permissions on",
+                  "⏵⏵ bypass permissions on (shift+tab to cycle)",
                   "❯", "❯ omp2", "❯ agentmsg read 5"):  # omp 空闲提示符回归（裸❯曾永久卡死投递）
             self.assertFalse(am.pane_unsafe(t), t)
 
