@@ -26,24 +26,13 @@ tern focus <原block-id>    # split 会把焦点给新 pane，开完立刻还给
 - 方向：宽 pane 用 `right`，窄/高 pane 用 `down`，避免连切出窄列。
 - 普通命令不需要 agent 壳：`tern run <id> "just test"`（原子发送命令+回车）。
 
-要整 tab（不是 split）时，先算出目标 session，别交给默认：
+要整 tab（不是 split）时用 skill 目录的 `new-tab.sh`：它按上面的顺序挑 session，你只给目录和启动命令：
 
 ```bash
-SESSION=$(tern ls --json | jq -r --argjson b "${TERN_PANE:-0}" \
-  '.sessions[] | select(any(.tabs[].blocks[]; .id==$b)) | .id' | head -1)   # 空 = pane 外
-if [ -n "$SESSION" ]; then
-  tern new tab "$SESSION" --cwd "$PWD" --keep-open -- pi                   # --json 的 .session 应等于 $SESSION
-else
-  SESSION=$(tern ls --json | jq -r --arg n "$(basename "$PWD")" '.sessions[] | select(.name==$n) | .id' | head -1)
-  if [ -n "$SESSION" ]; then
-    tern new tab "$SESSION" --cwd "$PWD" --keep-open -- pi
-  else
-    tern new session "$(basename "$PWD")" --cwd "$PWD" --keep-open -- pi   # 新 session 自带一个 tab
-  fi
-fi
+~/.agents/skills/tern/new-tab.sh --cwd "$PWD" --keep-open -- pi   # 输出的 .session 就是落点
 ```
 
-- SESSION 传 id：名字会在不同窗口撞名。
+- 脚本用 `$TERN_PANE` 和项目目录名判 session，从不取「当前展示的 session」；用例 `test_tern_new_tab.py` 钉住这条。
 - 用户点名的 session 优先；跨 session 派活只在用户点名时发生。
 
 ## 驱动一个 coding agent

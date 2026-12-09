@@ -98,6 +98,8 @@ python -m unittest test_agentmsg -v
 
 全部 mock、不碰真实 pane。覆盖并发领取、崩溃恢复、重复投递防护、旧库迁移等。
 
+tern skill 的 tab 落点用例（stub tern，不碰真实 pane）：`python -m unittest test_tern_new_tab -v`
+
 ## 安装 skill（另一台电脑）
 
 用 [skills CLI](https://github.com/vercel-labs/skills) 直接从本仓库装（需要 Node.js）：
