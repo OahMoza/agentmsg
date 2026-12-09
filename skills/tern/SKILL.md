@@ -11,7 +11,8 @@ Tern 是多路复用终端：session → tab → block 三层，block 即 pane�
 
 1. `tern ls --json` — 列出 sessions/tabs/blocks。失败 = 没有窗口在跑，停下告知用户。
 2. **block id 只从 JSON 输出里读**（大整数，如 `25769803867`）。标题、程序名也能当 selector 但会撞名，脚本一律用 id。
-3. `tern whoami` 在 pane 里返回身份链，在 pane 外返回本机身份（如 `OahMoa@OAHMOA (local)`）——它**不报错**，别拿它当"是否在 Tern 里"的判据，判据是 `tern ls --json`。在 pane 外运行时，命令作用于「第一个窗口」——控制前必须用 `tern ls --json` 确认那确实是用户想让你操作的窗口，有多个窗口时先问。
+3. `tern whoami` 在 pane 里返回身份链，在 pane 外返回本机身份（如 `OahMoa@OAHMOA (local)`）——它**不报错**，别拿它当"是否在 Tern 里"的判据。判据是 `$TERN_PANE` 指向的块出现在 `tern ls --json` 里；`$TERN_PANE` 为空 = pane 外，此时命令作用于「第一个窗口」，控制前先用 `tern ls --json` 确认那是用户想让你操作的窗口，有多个窗口时先问。
+4. **开 tab 显式点名 session**：`tern new tab` 省略 SESSION 时落在「当前展示的 session」——用户正看着的那份活，常是别的项目。目标 session 按序取：用户点名的 → `$TERN_PANE` 所在 session → 与项目目录同名的 session（没有就 `tern new session <项目目录名> --cwd <项目目录>`）。新 tab 落在未展示的 session 时用户视图不变（0.9.45 实测），所以默认收在自己会话是安全的一侧。
 
 ## 开一个干活 pane
 
@@ -21,9 +22,29 @@ tern focus <原block-id>    # split 会把焦点给新 pane，开完立刻还给
 ```
 
 - `--keep-open`：程序退出后 block 不自动关。agent 块必加。
-- `--cwd DIR` 指定目录；默认沿用调用方的。不建新 session/tab，除非用户要求。
+- `--cwd DIR` 指定目录；默认沿用调用方的。split 不建新 session/tab。
 - 方向：宽 pane 用 `right`，窄/高 pane 用 `down`，避免连切出窄列。
 - 普通命令不需要 agent 壳：`tern run <id> "just test"`（原子发送命令+回车）。
+
+要整 tab（不是 split）时，先算出目标 session，别交给默认：
+
+```bash
+SESSION=$(tern ls --json | jq -r --argjson b "${TERN_PANE:-0}" \
+  '.sessions[] | select(any(.tabs[].blocks[]; .id==$b)) | .id' | head -1)   # 空 = pane 外
+if [ -n "$SESSION" ]; then
+  tern new tab "$SESSION" --cwd "$PWD" --keep-open -- pi                   # --json 的 .session 应等于 $SESSION
+else
+  SESSION=$(tern ls --json | jq -r --arg n "$(basename "$PWD")" '.sessions[] | select(.name==$n) | .id' | head -1)
+  if [ -n "$SESSION" ]; then
+    tern new tab "$SESSION" --cwd "$PWD" --keep-open -- pi
+  else
+    tern new session "$(basename "$PWD")" --cwd "$PWD" --keep-open -- pi   # 新 session 自带一个 tab
+  fi
+fi
+```
+
+- SESSION 传 id：名字会在不同窗口撞名。
+- 用户点名的 session 优先；跨 session 派活只在用户点名时发生。
 
 ## 驱动一个 coding agent
 
