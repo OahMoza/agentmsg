@@ -1,6 +1,6 @@
 # Herdr 与 Tern 更新后的消息投递安全与兼容性
 
-Status: ready-for-agent
+Status: needs-info
 
 ## Problem Statement
 
