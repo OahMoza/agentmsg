@@ -211,14 +211,14 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 
 | 层 | 谁写 | 形态 |
 |---|---|---|
-| pane 通知（paste 注入） | 主控/watcher | 自然语言 + 消息号：`有新消息：#<id>，请查收信箱，按信里说的做` |
+| pane 通知（paste 注入） | 主控（人工叫醒） | 自然语言 + 消息号：`有新消息：#<id>，请查收信箱，按信里说的做` |
 | 信箱正文（模式声明） | 派活方 | 自然语言四要素，不出现 CLI |
 | 动词映射 | agent | 凭 skill/repo 语境把"回信"→reply、"查收"→read、"转交"→tern send |
-| 固定取信指引 | watcher 机器生成 | `agentmsg read {id}` 短式（§10.2） |
+| 固定取信指引 | watcher 机器生成 | `agentmsg.py` 的 `notify_text()` 生成的两行文本（只含 ID 与取信指引；不含发件人/主题/预览） |
 
 正文写死命令序列 = 双份真相：协议一改正文就过期，且架空 skill 作为规程唯一权威的地位。实测（2026-10-21）：命令级话术与 skill 引用级话术闭环等效，skill 引用版更短、不随协议漂移。
 
-**寻址与 harness 同样不进话术**："哪个 pane、什么投递通道"的权威是注册表（§3 tag 寻址）——`agentmsg agents` 一行一名：`transport=tern` → `tern_block_id`（paste 物理投递，投递前静默门+安检）；`transport=herdr` → `herdr_target`（agent prompt，仅 `HERDR_ENV=1` 内，fail-closed）。`send` 的路由、中继方的物理投递、编排方的 pane 定位全部查表；名字 → pane 的绑定只由编排方注册建立（split 时顺手注册 / 接入现存 pane），禁止 agent 自探测——Windows pid 链不可靠。
+**寻址与 harness 同样不进话术**："哪个 pane、什么投递通道"的权威是注册表（§3 tag 寻址）——`agentmsg agents` 一行一名：`transport=tern` → `tern_block_id`（paste 物理投递，投递前静默门+安检）；`transport=herdr` → `herdr_target`（agent prompt，仅 `HERDR_ENV=1` 内，fail-closed）；`transport=hc` → `hc_target`（`hc get` 状态门 + `hc send` 固定通知，走 core socket，不依赖 `HERDR_ENV=1`）。`send` 的路由、中继方的物理投递、编排方的 pane 定位全部查表；名字 → pane 的绑定只由编排方注册建立（split 时顺手注册 / 接入现存 pane），禁止 agent 自探测——Windows pid 链不可靠。
 
 **模板（自然语言版，全部真机闭环）：**
 
@@ -303,14 +303,16 @@ pending →(原子认领: claimed+租约2min+claim_token)→ claimed →(capture
 
 - **claimed 中间态**：认领与注入之间崩溃不再滞留——租约 2 分钟（paste 上限 ~30s）内由下一次任何命令懒回收重投（`recover_claims`，connect() 内联）。
 - **claim_token fencing**：只有租约仍归属本 token 才能落 delivered/回退；被回收重认领后，旧持有者的 finalize 是 no-op（防复活消息被二次标记）。
-- **语义边界（不宣称 exactly-once）**：pending=入库；delivered=**Tern 接受了输入**；read=agent 取信；done=任务处理完成。paste 成功→标记 delivered 之间的崩溃仍可能造成重投（at-least-once），去重靠消息 id 在 agent 侧幂等——已知残余风险，见 11.4。
+- **语义边界（不宣称 exactly-once）**：pending=入库；delivered=**投递工具接受了输入**（Tern paste / Herdr prompt / hc send）；read=agent 取信；done=任务处理完成。paste 成功→标记 delivered 之间的崩溃仍可能造成重投（at-least-once），去重靠消息 id 在 agent 侧幂等——已知残余风险，见 11.4。
 
 ### 10.2 Tern 输入安全（watcher 投递协议）
 
-1. **只注入固定通知，不注入正文**：`[agentmsg] 新消息 msg {id} 来自 {sender}（{kind}）：{≤100字符预览}` + `取信: agentmsg read {id}`。正文经 inbox/read 获取；正文长尾绝不进 pane（有回归测试）。
+1. **只注入固定通知，不注入正文**：watcher 只投 `agentmsg.py` 的 `notify_text()` 生成的两行文本（只含可信消息 ID 与固定取信指引）；正文经 inbox/read 获取，正文长尾绝不进 pane（有回归测试）。
 2. **注入前 capture 安检**：pane 画面命中审批/提问特征（`do you want`/`allow`/`approve`/`permission`/`(y/n)`/`❯`/`esc to` 等，启发式非保证）→ 跳过本轮、消息保持 pending，稍后重试。实测：pane 卡在真实提问界面时 0 键注入。
 3. **单例锁**：`.agent-mail/watch-{name}.lock`（O_EXCL+pid），同 pane 双 watcher 并发 paste 会交叠 → 拒绝第二个。Ctrl-C 正常退出释放；**硬杀残留锁**：10 分钟后可被接管，或人工删除文件（恢复预案）。
 4. **失败退回**：tern 命令任何失败（含 pane 已死）→ 带 token 回退 pending + warn，`--once` 模式停手（修复了 v2.0 失败即无限重试的死循环）。
+
+> 注：早期模板曾含发件人、kind 与正文预览，2026-10-20 起已移除（见 `e14e81f` 与 README「消息已读与通知安全」）；本节其余条款保留为评审当时的记录。
 
 ### 10.3 活性与身份
 

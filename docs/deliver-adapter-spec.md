@@ -1,7 +1,7 @@
 # agentmsg 投递适配器通用接口规范（deliver_one_<tool>）
 
 > 目标：把 agentmsg 的可靠信箱接到任何"能向 agent 所在终端提交输入、且能查询其状态"的工具上。
-> 参考实现：`deliver_one_tern`（agentmsg.py）、`deliver_one_herdr`（agentmsg.py + agentmsg_herdr.py）。
+> 参考实现：`deliver_one_tern`（agentmsg.py）、`deliver_one_herdr`（agentmsg.py + agentmsg_herdr.py）、`deliver_one_hc`（agentmsg.py + agentmsg_hc.py）。
 > 核心原则：**消息真相在 SQLite；投递通道可丢弃；通知 ≠ 执行。**
 
 ---
@@ -114,7 +114,7 @@ def deliver_one_<tool>(conn, name, target):
 | 优先结构化状态 | 用工具的 API/JSON（如 `herdr agent get`），不要靠终端文字猜。实在没有 API 才降级到文本启发式（如 Tern 的 `pane_unsafe` 审批框文案匹配） |
 | unknown 即不投 | 状态拿不到、解析不出、工具不可达 → 一律 `False`（fail-closed），宁可暂缓不误投 |
 | blocked 不投 | 审批/提问界面绝不注入；保留 pending 由人处理 |
-| ready 集合最小化 | Herdr 仅接受 `{idle, done}`；Tern 使用输出静默 ≥1.5s 且无已知审批特征作为启发式。两者都不能保证目标在前台、审批已识别或任务已完成 |
+| ready 集合最小化 | Herdr 与 hc 仅接受 `{idle, done}`；Tern 使用输出静默 ≥1.5s 且无已知审批特征作为启发式。三者都不能保证目标在前台、审批已识别或任务已完成 |
 
 ### 6.2 `<tool>_submit(target, text) -> None`
 
@@ -124,7 +124,7 @@ def deliver_one_<tool>(conn, name, target):
 |---|---|
 | 原子提交 | 文本 + Enter 一次有序提交（Herdr `agent prompt` 即如此）。工具无原子原语时：先 paste 文本再发 Enter，两步间不得插入任何等待/查询 |
 | 成功 ≠ 已读 | 返回成功仅代表输入已进入目标终端；Agent 是否处理由 `agentmsg reply` 回执证明。文档/日志措辞必须体现这一点 |
-| 环境校验 fail-closed | 若工具要求在受管环境内执行（如 Herdr 的 `HERDR_ENV=1`），在 submit 入口强制校验，不满足抛 RuntimeError，不降级不绕过 |
+| 环境校验 fail-closed | 若工具要求在受管环境内执行（如旧 Herdr 的 `HERDR_ENV=1`），在 submit 入口强制校验，不满足抛 RuntimeError，不降级不绕过；hc 无环境变量门，core 不可达时命令失败即 fail-closed |
 | 不发按键绕过 | 不发送 esc/ctrl+c/y/回车确认等"替 agent 答审批"的按键；审批由实际授权人处理 |
 
 ---
@@ -132,9 +132,9 @@ def deliver_one_<tool>(conn, name, target):
 ## 7. 集成清单（接入新工具时的核对表）
 
 1. [ ] `agents` 表支持：`transport='<tool>'` + 新增绑定列（参照 herdr_target 的 ALTER TABLE 迁移写法，agentmsg.py `connect()`）
-2. [ ] `register --<tool>-target` 写入绑定；与 `--block`/`--herdr-target` 互斥校验
+2. [ ] `register --<tool>-target` 写入绑定；与 `--block`/`--herdr-target`/`--hc-target` 三者互斥校验
 3. [ ] `deliver_one()` 分发处加一个 `elif ag["transport"] == "<tool>"` 分支
-4. [ ] 实现 `deliver_one_<tool>`（§5 骨架），原语 `_<tool>_ready` / `_<tool>_submit`（§6）
+4. [ ] 实现 `deliver_one_<tool>`（§5 骨架）；`_<tool>_ready` / `_<tool>_submit` 两个原语可合并为一个函数（如 `submit_notification`），只要「查状态 + 提交」两步都留在适配器的 try 块内（§6）
 5. [ ] watcher 提示语覆盖新 transport（"未绑定有效 block/target，暂不投递"）
 6. [ ] 单测：状态解析（各状态→ready 判定）、fail-closed（无状态/坏 JSON→不投）、认领-回退（skipped/failed 后消息回 pending）
 7. [ ] Skill 文档：绑定写法、ready 集合、去重要求（按消息 ID 去重，重复通知不是执行授权）、绑定失效后的重绑流程（不复用旧句柄）
