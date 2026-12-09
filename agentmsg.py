@@ -5,7 +5,7 @@
 把 `.agent-mail/` 加进 .gitignore（运行时状态不入库）。
 
 约定：
-  - 收件人必须是已注册 agent 或 "human"
+  - 发件人与收件人必须是已注册 agent（"human" 免注册）
   - 消息短文本放 body，长内容用 --file 存附件
   - status_log 只保留近 30 天，任何命令都会顺手清理
 """
@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS messages(
   claimed_at TEXT,
   claim_token TEXT,
   read_at TEXT,
-  done_at TEXT
+  done_at TEXT,
+  done_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_msg_inbox ON messages(recipient, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_msg_thread ON messages(thread_id, created_at);
@@ -109,6 +110,8 @@ def connect(args, register=True):
         conn.execute("ALTER TABLE messages ADD COLUMN claimed_at TEXT")
     if "claim_token" not in mcols:
         conn.execute("ALTER TABLE messages ADD COLUMN claim_token TEXT")
+    if "done_by" not in mcols:
+        conn.execute("ALTER TABLE messages ADD COLUMN done_by TEXT")
     prune(conn, p)  # 懒清理，不设 cron
     recover_claims(conn)  # 崩溃滞留的认领过期回收（任何命令顺手做）
     if register:
@@ -168,12 +171,12 @@ def out(rows, cols, as_json):
     for r in rows:
         print("  ".join(f"{c}={r[c]}" for c in cols if r[c] is not None))
 
-def need_agent(conn, name):
+def need_agent(conn, name, role="收件人"):
     if name == "human":
         return
     if not conn.execute("SELECT 1 FROM agents WHERE name=?", (name,)).fetchone():
         known = [r["name"] for r in conn.execute("SELECT name FROM agents")]
-        die(f"未注册的收件人 '{name}'，已注册: {known or '（无，先 register）'} 或用 human")
+        die(f"未注册的{role} '{name}'，已注册: {known or '（无，先 register）'} 或用 human")
 
 def cmd_wait(a):
     conn = connect(a)
@@ -472,7 +475,8 @@ def cmd_register(a):
 
 def cmd_send(a):
     conn = connect(a)
-    need_agent(conn, a.to)
+    need_agent(conn, a.sender, "发件人")
+    need_agent(conn, a.to, "收件人")
     r = conn.execute(
         "SELECT state, (state_updated_at < datetime('now',?)) AS stale FROM agents WHERE name=?",
         (f"-{STALE_MINUTES} minutes", a.to)).fetchone()
@@ -537,10 +541,17 @@ def cmd_reply(a):
 
 def cmd_done(a):
     conn = connect(a)
-    cur = conn.execute("UPDATE messages SET status='done', done_at=datetime('now') WHERE id=?", (a.id,))
+    r = conn.execute("SELECT recipient FROM messages WHERE id=?", (a.id,)).fetchone()
+    if not r:
+        print(f"error: 消息不存在 {a.id}")
+        sys.exit(1)
+    if a.by != r["recipient"]:
+        die(f"done 只能由收件人标记：消息 {a.id} 的收件人是 '{r['recipient']}'，你给的是 '{a.by}'")
+    cur = conn.execute(
+        "UPDATE messages SET status='done', done_at=datetime('now'), done_by=? WHERE id=?",
+        (a.by, a.id))
     conn.commit()
-    print(f"ok: {cur.rowcount} 条标记 done" if cur.rowcount else f"error: 消息不存在 {a.id}")
-    sys.exit(0 if cur.rowcount else 1)
+    print(f"ok: {cur.rowcount} 条标记 done（收件人 {a.by}）")
 
 def cmd_status(a):
     conn = connect(a)
@@ -571,7 +582,7 @@ def cmd_selfcheck(a):
         ("inbox",       ["inbox", "alice"]),
         ("read",        ["read", "1"]),
         ("reply",       ["reply", "1", "got it"]),
-        ("done",        ["done", "1"]),
+        ("done",        ["done", "1", "--by", "alice"]),
         ("task new",    ["task", "new", "demo task", "--assign", "bob"]),
         ("task list",   ["task", "list"]),
         ("status",      ["status", "bob", "working", "selfcheck"]),
@@ -617,7 +628,9 @@ def build():
     q = s.add_parser("inbox"); q.add_argument("agent"); q.add_argument("--all", action="store_true"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_inbox)
     q = s.add_parser("read"); q.add_argument("id", type=int); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_read)
     q = s.add_parser("reply"); q.add_argument("id", type=int); q.add_argument("body"); q.set_defaults(fn=cmd_reply)
-    q = s.add_parser("done"); q.add_argument("id", type=int); q.set_defaults(fn=cmd_done)
+    q = s.add_parser("done"); q.add_argument("id", type=int)
+    q.add_argument("--by", required=True, help="标记人：必须是该消息的收件人（human 例外）")
+    q.set_defaults(fn=cmd_done)
     q = s.add_parser("status"); q.add_argument("agent"); q.add_argument("state"); q.add_argument("detail", nargs="?"); q.set_defaults(fn=cmd_status)
     q = s.add_parser("log"); q.add_argument("agent", nargs="?"); q.add_argument("--days", type=int, default=30); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_log)
     s.add_parser("selfcheck").set_defaults(fn=cmd_selfcheck)

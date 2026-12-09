@@ -89,6 +89,8 @@ class Base(unittest.TestCase):
         self.call("register", name, "--kind", kind, *(["--block", block] if block else []))
 
     def send(self, frm, to, body="hi", **kw):
+        if frm != "human" and not self.sql("SELECT 1 FROM agents WHERE name=?", (frm,)):
+            self.reg(frm)  # 发件人须已注册；测试专注消息行为，不重复铺垫
         args = ["send", frm, to, body]
         for k, v in kw.items():
             args += [f"--{k.replace('_', '-')}", str(v)]
@@ -110,13 +112,36 @@ class TestNormalFlow(Base):
         self.call("reply", 1, "接口OK")
         o, _ = self.call("read", 2, "--json")
         self.assertIn("接口OK", o)
-        self.call("done", 2)
+        self.call("done", 2, "--by", "dev")
         self.assertEqual(self.sql("SELECT status FROM messages WHERE id=2")[0]["status"], "done")
 
     def test_unknown_recipient_rejected(self):
         self.call("init")
+        self.reg("dev")
         with self.assertRaises(SystemExit):
             self.call("send", "dev", "ghost", "hi")
+
+    def test_unregistered_sender_rejected(self):
+        self.call("init")
+        self.reg("tester")
+        with self.assertRaises(SystemExit):
+            self.call("send", "ghost", "tester", "hi")
+        self.assertEqual(self.sql("SELECT count(*) c FROM messages")[0]["c"], 0)
+
+    def test_done_only_by_recipient(self):
+        self.call("init")
+        self.reg("dev")
+        self.reg("tester")
+        self.send("dev", "tester", "请验")
+        with self.assertRaises(SystemExit):
+            self.call("done", 1, "--by", "dev")
+        self.assertEqual(self.sql("SELECT status FROM messages WHERE id=1")[0]["status"], "pending")
+        self.call("done", 1, "--by", "tester")
+        row = self.sql("SELECT status, done_by FROM messages WHERE id=1")[0]
+        self.assertEqual((row["status"], row["done_by"]), ("done", "tester"))
+        self.send("dev", "human", "回报")
+        self.call("done", 2, "--by", "human")
+        self.assertEqual(self.sql("SELECT done_by FROM messages WHERE id=2")[0]["done_by"], "human")
 
 
 class TestReadAndNotification(Base):
@@ -380,6 +405,7 @@ class TestActivity(Base):
 
     def test_sweep_message_still_queues(self):
         self.call("init")
+        self.reg("dev")
         self.reg("tester", block=1)
         self.sql("UPDATE agents SET state='offline' WHERE name='tester'")
         o, e = self.call("send", "dev", "tester", " hi")
@@ -475,11 +501,12 @@ class TestAttachments(Base):
         att = self.tmp / "src.txt"
         att.write_text("data")
         self.call("init")
+        self.reg("dev")
         self.reg("tester", block=1)
         self.send("dev", "tester", "看附件", file=att)
         dest = Path(self.sql("SELECT payload_path FROM messages WHERE id=1")[0]["payload_path"])
         self.assertTrue(dest.exists())
-        self.call("done", 1)
+        self.call("done", 1, "--by", "tester")
         self.sql("UPDATE messages SET created_at=datetime('now','-40 days'), "
                  "done_at=datetime('now','-40 days') WHERE id=1")
         self.call("agents")  # 触发懒清理
@@ -509,6 +536,7 @@ class TestAttachments(Base):
 
     def test_missing_attachment_rolls_back(self):
         self.call("init")
+        self.reg("dev")
         self.reg("tester", block=1)
         with self.assertRaises(SystemExit):
             self.call("send", "dev", "tester", "hi", "--file", str(self.tmp / "nope.txt"))

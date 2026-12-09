@@ -90,13 +90,13 @@ tern run <新block-id> "python agentmsg.py register <名字> --kind claude --blo
 
 - **claude 建议 `--permission-mode bypassPermissions`**（实测全协议闭环：read→reply→done；默认 auto mode 的分类器不可用会卡权限门）。
 - 安检词表已适配：`bypass permissions on` 是模式指示不是审批框，不会误跳过。
-- **信箱按项目隔离**（`<cwd>/.agent-mail/mail.db`）：对别的项目里的 agent 操作 agentmsg 必须 `--cwd` 到那个项目（或 `--db` 指过去）。**期待回信前先在该项目信箱注册自己的发件人名**：`agentmsg register <名字> --kind agent`——`reply` 的收件人必须已注册，否则对方回信被拒（agent 得自己补 register 发件人才投得出去）。
+- **信箱按项目隔离**（`<cwd>/.agent-mail/mail.db`）：对别的项目里的 agent 操作 agentmsg 必须 `--cwd` 到那个项目（或 `--db` 指过去）。**发信前先在该项目信箱注册自己的发件人名**：`agentmsg register <名字> --kind agent`——`send` 与 `reply` 都校验发件人，未注册直接拒；`human` 免注册。
 - **已存在的活 pane 也能接入**，不必 split 新开：`agentmsg register <名字> --kind omp --block <现存id>`（注册仍由编排方做，别让 agent 自探测）。
 - `reply` 正文是**位置参数**：`agentmsg reply <id> "正文"`，没有 `--body`；长产物用 `--file`。
 
 任务正文里**永远不要写死 msg id**（发送时 id 还没定）；agent 按通知里的 id 自己取信（`python agentmsg.py read <通知里的id>`）。通知只包含消息 ID 和固定取信指引，不注入原消息正文。
 
-**单向通知（UDP 语义）**：`send` 本身就是数据报——不需要反馈就别建回执层。`agentmsg send <我> <对方> "…" --kind notify` 发完即走：不 `wait`、不查回执，通知话术写明"读完即可，无需回复"。接收方 `read` 后不回信，可 `done <id>` 清 pending（唯一的可选 ACK）。广播 = 循环多次 `send`。协议语义详见方案 §5.4。
+**单向通知（UDP 语义）**：`send` 本身就是数据报——不需要反馈就别建回执层。`agentmsg send <我> <对方> "…" --kind notify` 发完即走：不 `wait`、不查回执，通知话术写明"读完即可，无需回复"。接收方 `read` 后不回信，可 `done <id> --by <我>` 清 pending（唯一的可选 ACK）。广播 = 循环多次 `send`。协议语义详见方案 §5.4。
 
 **派活话术（四要素，无脚本名；方案 §5.6）**：①做什么 ②完成后怎么交（回信到本消息 / 标记 done / 直发第三方） ③**谁消费后续回信** ④水位线与线程约定——全用自然语言写进信箱正文；`python agentmsg.py`、CLI、block id 一律不进话术，动词映射（回信→reply、查收→read、转交→tern send）由 agent 凭 skill 语境完成。pane 通知固定一行：`有新消息：#<id>，请查收信箱，按信里说的做`。
 **注册名用岗位代号**（角色即标签，方案 §3）：`dev-1`、`qa-1`…；`name` 记岗位，`kind` 记程序，pane 位置与 harness 查 `agents` 注册表。

@@ -117,11 +117,11 @@ register NAME [--kind K] [--block ID]       # 注册/更新，register 即心跳
 agents [--json]                             # 路由表：名字→pane，含 state + stale 标记
 
 send FROM TO [BODY] [--kind note] [--thread T] [--subject S] [--file F]
-                                            # BODY 省略时读 stdin；收件人须已注册或 human
+                                            # BODY 省略时读 stdin；发件人与收件人均须已注册或 human
 inbox AGENT [--all] [--json]                # 收件箱（默认只看 pending）
 read ID [--json]                            # 全文 + 标记 read
 reply ID BODY                               # 自动继承 thread，回给原发送者
-done ID                                     # 标记完成
+done ID --by AGENT                          # 标记完成；AGENT 必须是该消息的收件人
 wait TO --expect N --after-id ID [--kind K] [--timeout 600] [--json]
                                             # 栅栏：阻塞到 N 封到达；超时 exit 124
 status AGENT STATE [DETAIL]                 # 状态跃迁：写 status_log + 刷 agents 心跳
@@ -180,7 +180,7 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 
 纪律：
 - **发送方**：发完即走——不调 `wait`、不查 `inbox`；真要确认送达时才回头 `read <id>` 看 status（pending→read）。
-- **接收方**：通知类消息 `read` 后**不回信**；想让它从 pending 列表消失就补 `done <id>`（只翻状态、不产生消息）——这是唯一值得做的"ACK"。
+- **接收方**：通知类消息 `read` 后**不回信**；想让它从 pending 列表消失就补 `done <id> --by <我>`（只翻状态、不产生消息）——这是唯一值得做的"ACK"。
 - **广播** = 循环 N 次 `send`（每收件人一封，天然隔离），不为它建 broadcast 命令。
 - 与真 UDP 的差别：**不丢包**——消息持久化到被 read 为止，是"必达但不用等"，不是 best-effort。
 
@@ -195,7 +195,7 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 | 模式 | 语义 | 组合原语 | 参考 |
 |---|---|---|---|
 | 请求-回执（同步屏障） | 发出后阻塞等回信，齐了才走 | `send` + `wait --expect --after-id [--thread]` | §5.2，G8 |
-| 单向通知（UDP） | 发完即走，无回执 | `send --kind notify`；接收方 `read` + 可选 `done` | §5.4 |
+| 单向通知（UDP） | 发完即走，无回执 | `send --kind notify`；接收方 `read` + 可选 `done --by <我>` | §5.4 |
 | fan-in 栅栏 | 多源回信合并后再决策 | `wait --expect N --kind reply --after-id` | §5.3，G9 |
 | 树形递归 | 树状逐级下传、逐级汇合 | 屏障逐层复用，thread 隔离 | 本节 |
 | 水位线异步消费 | 收发双方时间解耦，闲时补读 | 持久化收件箱 + `--after-id` / `inbox` | 本节 |

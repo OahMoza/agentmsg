@@ -74,6 +74,7 @@ class TestHcTransport(unittest.TestCase):
     def prepare(self, name="tester", target="t7"):
         """注册一个 hc 绑定的收件人并投一封 pending，返回 (连接, msg id)。"""
         self.call("register", name, "--kind", "omp", "--hc-target", target)
+        self.call("register", "dev", "--kind", "test")
         self.call("send", "dev", name, "敏感内容" * 100)
         c = self.conn()
         mid = c.execute("SELECT id FROM messages WHERE recipient=?", (name,)).fetchone()["id"]
@@ -187,6 +188,7 @@ class TestHcTransport(unittest.TestCase):
 
     def test_empty_hc_target_is_unbound(self):
         self.call("register", "tester", "--kind", "omp", "--hc-target", "")
+        self.call("register", "dev", "--kind", "test")
         self.call("send", "dev", "tester", "hello")
         c = self.conn()
         cli = MockHc()

@@ -67,6 +67,7 @@ class TestHerdrTransport(unittest.TestCase):
         self.assertEqual((r["transport"], r["herdr_target"], r["tern_block_id"]), ("tern", None, 111))
         c.close()
     def test_idle_delivers_notification_not_full_body(self):
+        self.call("register", "dev", "--kind", "test")
         self.call("register", "tester", "--kind", "omp", "--herdr-target", "tester")
         self.call("send", "dev", "tester", "敏感内容" * 100)
         cli = MockHerdr()
@@ -82,6 +83,7 @@ class TestHerdrTransport(unittest.TestCase):
     def test_busy_blocked_unknown_skip(self):
         for status in ("working","blocked","unknown"):
             with self.subTest(status=status):
+                self.call("register", "dev", "--kind", "test")
                 self.call("register", "tester", "--herdr-target", "tester")
                 self.call("send", "dev", "tester", f"hello {status}")
                 cli=MockHerdr(status)
@@ -91,6 +93,7 @@ class TestHerdrTransport(unittest.TestCase):
                 self.assertFalse(any(x[1:3] == ["agent","prompt"] for x in cli.calls))
                 c.close()
     def test_failure_reverts_claim(self):
+        self.call("register","dev","--kind","test")
         self.call("register","tester","--herdr-target","tester")
         self.call("send","dev","tester","hello")
         cli=MockHerdr(fail_prompt=True)

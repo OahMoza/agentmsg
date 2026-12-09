@@ -9,11 +9,12 @@
 python agentmsg.py init
 
 python agentmsg.py register tester --kind=agent   # 注册参与者（或 human）
+python agentmsg.py register dev --kind=agent      # 发件人也须已注册
 python agentmsg.py send dev tester "跑一下回归" 
 python agentmsg.py wait dev --timeout 600         # 阻塞等回信，不烧 token
 python agentmsg.py inbox tester                   # 查收件箱
 python agentmsg.py reply 42 "全绿"                # 按 id 回信
-python agentmsg.py done 42
+python agentmsg.py done 42 --by dev               # 仅收件人可标记完成
 ```
 
 agent 侧常驻 watcher，把新消息投进各自终端/面板：
@@ -29,9 +30,9 @@ python agentmsg.py watch tester --once   # 投完当前 pending 即退出，适�
 |---|---|
 | `init` | 建库（`<cwd>/.agent-mail/mail.db`） |
 | `register <name>` | 注册 agent / human |
-| `send <from> <to> [body]` | 发消息（长内容 `--file` 存附件，`--thread` 关联线程） |
+| `send <from> <to> [body]` | 发消息（发件人须已注册；长内容 `--file` 存附件，`--thread` 关联线程） |
 | `wait <me> [--thread …]` | 阻塞等回信（跨 thread 栅栏防串信，`--timeout` 兜底） |
-| `inbox` / `read` / `reply` / `done` | 收件箱 / 读 / 回 / 完结 |
+| `inbox` / `read` / `reply` / `done` | 收件箱 / 读 / 回 / 完结（`done --by` 仅收件人） |
 | `task new/list/set` | 轻量任务板 |
 | `status` / `log` | 状态上报与查询（status_log 只留近 30 天） |
 | `sweep` | 清理过期附件/租约 |
