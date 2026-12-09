@@ -60,6 +60,6 @@ watcher 每轮做同一件事：原子认领一封 pending → `hc get <t> --jso
 
 ## 5. 验证与参考
 
-- 冒烟：`python -m unittest tests.test_agentmsg_hc -v`（全 mock，不碰真实终端）；真实回环须在用户许可的临时终端做。
+- 冒烟：`python -B -m unittest tests.test_agentmsg_hc -v`（全 mock，不碰真实终端）；真实回环须在用户许可的临时终端做。
 - 实时权威：`hc --skill`、`hc <命令> --help`、`herdr-app --skill`、`herdr-app commands`、`~/.config/herdr-app/AGENTS.md`。
 - 仓库内：`docs/deliver-adapter-spec.md`（适配器契约）、`docs/observation-discipline.md`（读屏纪律）、`agentmsg-方案.md` §5.4/§5.6、`skills/tern/SKILL.md`（黄金集 G1–G10，协议部分通用）、`skills/herdr/SKILL.md`（旧 CLI，勿混用）。
