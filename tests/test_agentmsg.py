@@ -24,8 +24,8 @@ from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)  # 测试里连接未显式关，纯噪音
 
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 import agentmsg as am  # noqa: E402
 
 

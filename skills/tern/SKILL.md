@@ -32,7 +32,7 @@ tern focus <原block-id>    # split 会把焦点给新 pane，开完立刻还给
 ~/.agents/skills/tern/new-tab.sh --cwd "$PWD" --keep-open -- pi   # 输出的 .session 就是落点
 ```
 
-- 脚本用 `$TERN_PANE` 和项目目录名判 session，从不取「当前展示的 session」；用例 `test_tern_new_tab.py` 钉住这条。
+- 脚本用 `$TERN_PANE` 和项目目录名判 session，从不取「当前展示的 session」；用例 `tests/test_tern_new_tab.py` 钉住这条。
 - 用户点名的 session 优先；跨 session 派活只在用户点名时发生。
 
 ## 驱动一个 coding agent

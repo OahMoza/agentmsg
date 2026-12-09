@@ -108,6 +108,6 @@ python agentmsg.py watch tester --interval 5
 - 发现 `agent_blocked`：不发送审批键，由实际授权人处理。
 - Agent 在单次 `agent get` 和 `agent prompt` 间可能变化；Herdr 状态检查是辅助安全网，不构成 OS 权限隔离。
 - 执行环境升级后先查看 `herdr --skill` 和 `herdr api schema --json`，再核对适配器；未知能力必须安全降级。
-- 测试时先用 `python -m unittest test_agentmsg -v` + `python -m unittest test_agentmsg_herdr -v`，之后在用户许可的临时 Herdr Pane 做真实回环。不要在真实项目中盲目发送破坏性测试内容。
+- 测试时先用 `python -m unittest tests.test_agentmsg -v` + `python -m unittest tests.test_agentmsg_herdr -v`，之后在用户许可的临时 Herdr Pane 做真实回环。不要在真实项目中盲目发送破坏性测试内容。
 
 参考：[Herdr v0.9.5 发布说明](https://github.com/herdrdev/herdr/releases/tag/v0.9.5) · [Herdr 官方 Skill](https://github.com/herdrdev/herdr/blob/v0.9.5/skills/herdr/SKILL.md) · [Herdr Agent 自动化](https://herdr.dev/docs/agent-automation/)。

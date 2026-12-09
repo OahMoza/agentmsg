@@ -1,6 +1,6 @@
 # agentmsg 方案：项目内智能体信箱（SQLite 单文件，零依赖）
 
-> 版本：**v2.1（2026-10-15 可靠性评审后）**，交付物：`agentmsg.py`（单文件，仅 Python 标准库）+ `test_agentmsg.py`（28 项回归）
+> 版本：**v2.1（2026-10-15 可靠性评审后）**，交付物：`agentmsg.py`（单文件，仅 Python 标准库）+ `tests/test_agentmsg.py`（28 项回归）
 > 配套：tern 编排 skill（`.claude/skills/tern/SKILL.md`）
 
 ---
@@ -343,7 +343,7 @@ pending →(原子认领: claimed+租约2min+claim_token)→ claimed →(capture
 
 ### 10.6 v2.1 测试与验证结果
 
-- `test_agentmsg.py`：28/28 通过（git-bash 与原生 PowerShell 双环境），1.9s，全 mock 不碰真实 pane。
+- `tests/test_agentmsg.py`：28/28 通过（git-bash 与原生 PowerShell 双环境），1.9s，全 mock 不碰真实 pane。
 - 真实 Tern 冒烟（独立 session，不碰用户 pane）：通知注入 ✅、审批界面跳过 ✅（0 键注入）、错误 pane 退回 pending ✅、双 watcher 并发锁拒绝 ✅、硬杀残留锁按预案恢复 ✅。
 - 修复前复现证据：v2.0 代码上 8 FAIL + 5 ERROR + 2 挂死（错误 pane 无限重试死循环）。
 

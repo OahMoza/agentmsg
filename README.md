@@ -94,12 +94,13 @@ sequenceDiagram
 ## 测试
 
 ```bash
-python -m unittest test_agentmsg -v
+python -m unittest -v                       # 全部套件（discover: tests/）
+python -m unittest tests.test_agentmsg -v   # 只跑可靠性回归
 ```
 
-全部 mock、不碰真实 pane。覆盖并发领取、崩溃恢复、重复投递防护、旧库迁移等。
+`tests/` 下四个套件全部 mock、不碰真实 pane，从仓库根目录执行。主套件覆盖并发领取、崩溃恢复、重复投递防护、旧库迁移等。
 
-tern skill 的 tab 落点用例（stub tern，不碰真实 pane）：`python -m unittest test_tern_new_tab -v`
+tern skill 的 tab 落点用例（stub tern，不碰真实 pane）：`python -m unittest tests.test_tern_new_tab -v`
 
 ## 安装 skill（另一台电脑）
 
@@ -134,7 +135,7 @@ watcher 用 `hc get <t> --json` 读 OSC 7501 状态门（仅 `idle`/`done` 可�
 
 `delivered` 仍只代表输入被接受；执行与回执按消息 ID 走 `reply` / `wait`。远程机器（`machine/t7`）地址可照常投递，但 `.agent-mail/mail.db` 按项目 cwd 隔离，跨机器需共享目录或显式 `--db`。
 
-单测：`python -m unittest test_agentmsg_hc -v`（全 mock，不接触真实终端）。
+单测：`python -m unittest tests.test_agentmsg_hc -v`（全 mock，不接触真实终端）。
 
 ## 旧版 Herdr CLI 适配（0.9.4–0.9.5，可与 Tern 共存）
 

@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).parent
-SCRIPT = HERE / "skills" / "tern" / "new-tab.sh"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "skills" / "tern" / "new-tab.sh"
 
 STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$TERN_CALLS"
