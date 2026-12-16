@@ -247,7 +247,7 @@ class TestNotifyText(Base):
         dbarg = Path(cmd[cmd.index("--db") + 1])
         self.assertTrue(dbarg.is_absolute())
         self.assertEqual(dbarg, self.home_db())
-        self.assertEqual(cmd[-2:], ["read", "1"])
+        self.assertEqual(cmd[-4:], ["read", "1", "--as", "tester"])  # 命令自带身份声明
 
     def test_notify_command_executes_from_foreign_cwd(self):
         """S0 退出标准：把通知里的命令原样拿到陌生 cwd 执行，能读到正文。"""

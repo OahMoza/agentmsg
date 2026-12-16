@@ -289,21 +289,25 @@ def conn_db_file(conn):
     return Path(conn.execute("PRAGMA database_list").fetchone()["file"])
 
 
-def read_command(mid, db):
-    """cwd 无关的取信命令：自带绝对 --db，收件人在任何目录执行都打到同一个库。
+def read_command(mid, db, recipient=None):
+    """cwd 无关的取信命令：自带绝对 --db 与收件人地址（--as 身份声明），
+    收件人在任何目录执行都打到同一个库、以正确身份取信。
     PATH 上有 agentmsg shim 用短形态；否则 sys.executable + 脚本绝对路径，自给自足。"""
     dbq = shlex.quote(str(db))
+    aspart = f" --as {shlex.quote(recipient)}" if recipient else ""
     if shutil.which("agentmsg"):
-        return f"agentmsg --db {dbq} read {mid}"
+        return f"agentmsg --db {dbq} read {mid}{aspart}"
     py = shlex.quote(sys.executable or "python3")
     script = shlex.quote(str(Path(__file__).resolve()))
-    return f"{py} {script} --db {dbq} read {mid}"
+    return f"{py} {script} --db {dbq} read {mid}{aspart}"
 
 
 def notify_text(row, db):
-    """只注入可信消息 ID 和固定取信指引，不拼接任何用户可控元数据或正文。"""
+    """只注入可信消息 ID、收件人地址（取信命令的 --as）和固定取信指引，
+    不拼接正文/主题/线程等其余用户可控元数据。"""
+    row = dict(row)
     mid = int(row["id"])
-    return f"[agentmsg] 新消息 msg {mid}。\n取信: {read_command(mid, db)}"
+    return f"[agentmsg] 新消息 msg {mid}。\n取信: {read_command(mid, db, recipient=row.get('recipient'))}"
 
 def claim_one(conn, name):
     """A：pending →(原子认领)→ claimed+租约+token。返回 None=没消息 / True=被抢 / dict=认领成功。"""
@@ -642,15 +646,27 @@ def cmd_inbox(a):
         f"WHERE recipient=?{st} ORDER BY id", (a.agent,)).fetchall()
     out(rows, ("id", "sender", "thread_id", "kind", "subject", "status", "created_at"), a.json)
 
+def caller_identity(a):
+    """身份声明（CONTEXT：声明而非验证，本机互信前提）：--as > AGENTMSG_AS。
+    None=未声明，走 legacy 宽容路径。"""
+    return getattr(a, "as_", None) or os.environ.get("AGENTMSG_AS") or None
+
+
 def cmd_read(a):
     conn = connect(a)
     r = conn.execute("SELECT * FROM messages WHERE id=?", (a.id,)).fetchone()
     if not r:
         die(f"消息不存在: {a.id}")
-    conn.execute(
-        "UPDATE messages SET status='read', read_at=COALESCE(read_at,datetime('now')) "
-        "WHERE id=? AND status IN ('pending','delivered')", (a.id,))
-    conn.commit()
+    me = caller_identity(a)
+    if me and me != r["recipient"] and me != "human":
+        die(f"read 只能由收件人进行：消息 {a.id} 的收件人是 '{r['recipient']}'，"
+            f"你声明的是 '{me}'（human 可读全部）")
+    # 只有收件人本人（或未声明的 legacy 路径）翻 read；human 代读不扰动收件人状态机
+    if me != "human":
+        conn.execute(
+            "UPDATE messages SET status='read', read_at=COALESCE(read_at,datetime('now')) "
+            "WHERE id=? AND status IN ('pending','delivered')", (a.id,))
+        conn.commit()
     # 输出当前真实状态：从 delivered 读取后应看到 read，而不是旧快照。
     r = conn.execute("SELECT * FROM messages WHERE id=?", (a.id,)).fetchone()
     if a.json:
@@ -668,6 +684,10 @@ def cmd_reply(a):
     r = conn.execute("SELECT sender,recipient,thread_id FROM messages WHERE id=?", (a.id,)).fetchone()
     if not r:
         die(f"消息不存在: {a.id}")
+    me = caller_identity(a)
+    if me and me != r["recipient"]:
+        die(f"reply 只能由收件人进行：消息 {a.id} 的收件人是 '{r['recipient']}'，"
+            f"你声明的是 '{me}'（回信即署名收件人，human 也不例外——人要发信用 send）")
     sys.argv = ["agentmsg", "send", r["recipient"], r["sender"], a.body, "--thread", r["thread_id"], "--kind", "reply"]
     args2 = build().parse_args(sys.argv[1:])
     args2.db = a.db
@@ -759,8 +779,10 @@ def build():
     q = s.add_parser("send"); q.add_argument("sender"); q.add_argument("to"); q.add_argument("body", nargs="?")
     q.add_argument("--kind", default="note"); q.add_argument("--thread"); q.add_argument("--subject"); q.add_argument("--file"); q.set_defaults(fn=cmd_send)
     q = s.add_parser("inbox"); q.add_argument("agent"); q.add_argument("--all", action="store_true"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_inbox)
-    q = s.add_parser("read"); q.add_argument("id", type=int); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_read)
-    q = s.add_parser("reply"); q.add_argument("id", type=int); q.add_argument("body"); q.set_defaults(fn=cmd_reply)
+    q = s.add_parser("read"); q.add_argument("id", type=int); q.add_argument("--json", action="store_true")
+    q.add_argument("--as", dest="as_", help="身份声明：我是哪个地址（缺省取 AGENTMSG_AS；human 可读全部）"); q.set_defaults(fn=cmd_read)
+    q = s.add_parser("reply"); q.add_argument("id", type=int); q.add_argument("body")
+    q.add_argument("--as", dest="as_", help="身份声明：必须是该消息的收件人"); q.set_defaults(fn=cmd_reply)
     q = s.add_parser("done"); q.add_argument("id", type=int)
     q.add_argument("--by", required=True, help="标记人：必须是该消息的收件人（human 例外）")
     q.set_defaults(fn=cmd_done)
