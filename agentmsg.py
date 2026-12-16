@@ -384,21 +384,50 @@ def finalize(conn, mid, token):
     return cur.rowcount == 1
 
 def revert(conn, mid, token):
-    cur = conn.execute(
-        "UPDATE messages SET status='pending', claimed_at=NULL, claim_token=NULL "
-        "WHERE id=? AND status='claimed' AND claim_token=?", (mid, token))
-    conn.commit()
-    return cur.rowcount == 1
+    """回退到 pending。自身也不许抛：回退失败时消息留在 claimed，2 分钟租约到期
+    由 recover_claims 兜底回收——宁可慢不可崩。"""
+    try:
+        cur = conn.execute(
+            "UPDATE messages SET status='pending', claimed_at=NULL, claim_token=NULL "
+            "WHERE id=? AND status='claimed' AND claim_token=?", (mid, token))
+        conn.commit()
+        return cur.rowcount == 1
+    except Exception as e:
+        print(f"warn: msg {mid} 回退失败（留 claimed，租约到期由 recover 兜底）: {e}", file=sys.stderr)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return False
+
+def _guard(conn, name, fn):
+    """binding 查询/claim 的收容。返回 (True, 结果) 或 (False, None)——
+    库异常（连接断、锁冲突、半截事务）时回滚解毒 + warn，绝不把异常甩给 relay 杀掉整轮。"""
+    try:
+        return True, fn()
+    except Exception as e:
+        try:
+            conn.rollback()  # 半截事务会毒化共享连接，后续所有操作连锁失败
+        except Exception:
+            pass
+        print(f"warn: {name} 投递前准备失败（binding/claim）: {e}", file=sys.stderr)
+        return False, None
+
 
 def deliver_one(conn, name):
     """投一封。返回 'empty'|'unbound'|'busy'|'skipped'|'failed'|'delivered'。
     每次调用都重读绑定（C：重绑/换 pane 立即生效，旧 watcher 不再打旧 pane）。"""
-    ag = conn.execute("SELECT name,transport,tern_block_id,hc_target FROM agents WHERE name=?", (name,)).fetchone()
+    ok, ag = _guard(conn, name, lambda: conn.execute(
+        "SELECT name,transport,tern_block_id,hc_target FROM agents WHERE name=?", (name,)).fetchone())
+    if not ok:
+        return "failed"
     if ag and ag["transport"] == "hc":
         return deliver_one_hc(conn, name, ag["hc_target"])
     if not ag or ag["transport"] != "tern" or not ag["tern_block_id"]:
         return "unbound"
-    got = claim_one(conn, name)
+    ok, got = _guard(conn, name, lambda: claim_one(conn, name))
+    if not ok:
+        return "failed"
     if got is None:
         return "empty"
     if got is True:
@@ -446,7 +475,9 @@ def deliver_one_hc(conn, name, target):
     """
     if not target:
         return "unbound"
-    got = claim_one(conn, name)
+    ok, got = _guard(conn, name, lambda: claim_one(conn, name))
+    if not ok:
+        return "failed"
     if got is None:
         return "empty"
     if got is True:

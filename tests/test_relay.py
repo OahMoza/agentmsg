@@ -218,6 +218,51 @@ class TestRelay(Base):
             self.call("watch", "--all", "--once")
         self.assertEqual(self.statuses("a1"), ["delivered"])
 
+    def test_single_recipient_exception_does_not_kill_relay(self):
+        """收容：a1 的 claim 炸了（binding/claim 段异常）→ 记 failed 跳过；
+        a2 照常投递，relay_round 整体不抛。"""
+        self.reg("a1", block=111)
+        self.reg("a2", block=222)
+        self.send("human", "a1")
+        self.send("human", "a2")
+        real_claim = am.claim_one
+
+        def boom_claim(conn, name):
+            if name == "a1":
+                raise sqlite3.OperationalError("simulated binding/claim failure")
+            return real_claim(conn, name)
+
+        tern = FakeTern()
+        with mock.patch.object(am, "claim_one", boom_claim), \
+                mock.patch.object(am.subprocess, "run", tern):
+            ns = am.build().parse_args(["--db", str(self.db), "agents"])
+            conn = am.connect(ns, register=False)
+            try:
+                r = am.relay_round(conn)  # 不抛即收容
+            finally:
+                conn.close()
+        self.assertEqual(r.get("a1"), "failed")
+        self.assertEqual(r.get("a2"), "delivered")
+        self.assertEqual(self.statuses("a2"), ["delivered"])
+        # a1 的消息不被吞：pending 或等租约回收的 claimed，绝不丢
+        self.assertIn(self.statuses("a1")[0], ("pending", "claimed"))
+
+    def test_deliver_one_survives_broken_connection(self):
+        """binding 查询本身炸（连接已断）→ deliver_one 返回 failed 而不是把异常甩给 relay。"""
+        self.reg("a1", block=111)
+        self.send("human", "a1")
+        ns = am.build().parse_args(["--db", str(self.db), "agents"])
+        conn = am.connect(ns, register=False)
+        conn.close()  # 断开的连接：任何查询都 ProgrammingError
+        self.assertEqual(am.deliver_one(conn, "a1"), "failed")
+
+    def test_revert_never_raises(self):
+        """revert 自己失败（连接断开）也不许抛——租约到期由 recover_claims 兜底。"""
+        ns = am.build().parse_args(["--db", str(self.db), "agents"])
+        conn = am.connect(ns, register=False)
+        conn.close()
+        self.assertFalse(am.revert(conn, 1, "tok"))  # 不抛即通过
+
     def test_unbound_agent_warns_without_crash(self):
         """未绑定 pane 的 agent：warn 但不影响他人，消息保持 pending。"""
         self.reg("a1")  # 无 block
