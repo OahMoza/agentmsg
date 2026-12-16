@@ -46,7 +46,7 @@ def deliver_one_<tool>(conn, name, target):
 | `claim_one(conn, name)` | 原子认领一条 pending（BEGIN IMMEDIATE + 条件 UPDATE + claim_token） | 返回 `None`→empty、`True`→busy、dict→已认领 |
 | `finalize(conn, mid, token)` | fencing：token 仍持租约才落 delivered | 提交成功后必须调用 |
 | `revert(conn, mid, token)` | 退回 pending（失败/不安全/跳过时） | 任何"没投出去"的路径必须调用 |
-| `notify_text(row)` | 固定格式通知文本：`[agentmsg] 新消息 msg <id>。\n取信: python agentmsg.py read <id>` | **只投这个**，不拼接 sender、subject、kind 或正文等不可信字段 |
+| `notify_text(row, db)` | 固定格式通知文本：`[agentmsg] 新消息 msg <id>。\n取信: <cwd 无关取信命令>`——命令自带绝对 `--db`（有 shim 用 `agentmsg --db … read <id>`，否则 `python …/agentmsg.py --db … read <id>`） | **只投这个**，不拼接 sender、subject、kind 或正文等不可信字段 |
 
 适配器的 try 块只包含"查状态 + 提交"两步，其余全交给分发层语义。
 
@@ -137,6 +137,7 @@ def deliver_one_<tool>(conn, name, target):
 3. [ ] `deliver_one()` 分发处加一个 `elif ag["transport"] == "<tool>"` 分支
 4. [ ] 实现 `deliver_one_<tool>`（§5 骨架）；`_<tool>_ready` / `_<tool>_submit` 两个原语可合并为一个函数（如 `submit_notification`），只要「查状态 + 提交」两步都留在适配器的 try 块内（§6）
 5. [ ] watcher 提示语覆盖新 transport（"未绑定有效 block/target，暂不投递"）
+5.1. [ ] `relay_round()` 的 `transport IN (...)` 过滤清单加入新 transport，否则单投递进程（`watch --all`）不服务它——若该 transport 有自己的投递进程（如 dsh），则不加，并在文档写明归属
 6. [ ] 单测：状态解析（各状态→ready 判定）、fail-closed（无状态/坏 JSON→不投）、认领-回退（skipped/failed 后消息回 pending）
 7. [ ] Skill 文档：绑定写法、ready 集合、去重要求（按消息 ID 去重，重复通知不是执行授权）、绑定失效后的重绑流程（不复用旧句柄）
 

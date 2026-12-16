@@ -1,12 +1,23 @@
 # agentmsg
 
-项目内多 agent 信箱：SQLite 单文件、零依赖（纯 Python 3 标准库），让多个 coding agent 互发消息、互相等待，**不经过主控会话转手**——日常协调 0 主控 token。
+本机多 agent 信箱：SQLite 单文件、零依赖（纯 Python 3 标准库），让多个 coding agent 互发消息、互相等待，**不经过主控会话转手**——日常协调 0 主控 token。
+
+## 账本定位器（先读这个）
+
+所有命令共用同一条解析链，与 cwd 无关：
+
+```
+--db  >  AGENTMSG_DB  >  legacy（cwd 向上找 .agent-mail/mail.db，沿用旧项目库）  >  ~/.agentmsg/mail.db
+```
+
+- 没有任何 legacy 库时，全机 agent 默认落到**同一个** `~/.agentmsg/mail.db`（`AGENTMSG_HOME` 可换位置）——这就是本机中继的共享账本。
+- 旧项目的 `.agent-mail/mail.db` 继续生效（在其子目录里也算数），stderr 会打迁移提示；`--db`/`AGENTMSG_DB` 永远优先。
+- `agentmsg doctor` 打印当前解析结果、journal 模式、队列深度与注册表，先跑它确认落点。
 
 ## 快速开始
 
 ```bash
-# 每个项目初始化一次，建 ./.agent-mail/mail.db（记得把 .agent-mail/ 加进 .gitignore）
-python agentmsg.py init
+python agentmsg.py init                       # 建库（按定位器落点，幂等）
 
 python agentmsg.py register tester --kind=agent   # 注册参与者（或 human）
 python agentmsg.py register dev --kind=agent      # 发件人也须已注册
@@ -17,18 +28,19 @@ python agentmsg.py reply 42 "全绿"                # 按 id 回信
 python agentmsg.py done 42 --by dev               # 仅收件人可标记完成
 ```
 
-agent 侧常驻 watcher，把新消息投进各自终端/面板：
+投递进程（推荐单进程 relay，一个进程服务所有 agent）：
 
 ```bash
-python agentmsg.py watch tester          # 轮询 ./.agent-mail，5s 间隔
-python agentmsg.py watch tester --once   # 投完当前 pending 即退出，适合 cron
+python agentmsg.py watch --all           # 常驻：轮询所有 tern/hc 收件人，5s 间隔
+python agentmsg.py watch --all --once    # 抽干可投队列即退出，适合 cron
+python agentmsg.py watch tester          # fallback：只服务单个 agent 的旧形态
 ```
 
 ## 命令一览
 
 | 命令 | 作用 |
 |---|---|
-| `init` | 建库（`<cwd>/.agent-mail/mail.db`） |
+| `init` | 建库（按定位器落点，默认 `~/.agentmsg/mail.db`） |
 | `register <name>` | 注册 agent / human |
 | `send <from> <to> [body]` | 发消息（发件人须已注册；长内容 `--file` 存附件，`--thread` 关联线程） |
 | `wait <me> [--thread …]` | 阻塞等回信（跨 thread 栅栏防串信，`--timeout` 兜底） |
@@ -36,7 +48,8 @@ python agentmsg.py watch tester --once   # 投完当前 pending 即退出，适�
 | `task new/list/set` | 轻量任务板 |
 | `status` / `log` | 状态上报与查询（status_log 只留近 30 天） |
 | `sweep` | 清理过期附件/租约 |
-| `watch <me>` | 常驻投递循环（Tern / hc 两条通道，失败自动回退 pending） |
+| `watch --all` / `watch <me>` | 投递进程：单进程 relay（推荐）或单 agent fallback（失败自动回退 pending） |
+| `doctor` | 只读体检：定位器解析、journal 模式、队列深度、注册表、锁 |
 
 ## 投递流程（时序图）
 
@@ -47,7 +60,7 @@ sequenceDiagram
     autonumber
     participant M as 主控 controller
     participant DB as 信箱 mail.db
-    participant W as watcher 进程
+    participant W as relay 投递进程
     participant T as Tern pane
     participant G as Agent（omp/claude/grok…）
 
@@ -60,7 +73,7 @@ sequenceDiagram
     M->>DB: send 发件人 收件人 "任务正文"
     DB-->>M: ok msg N（status=pending）
 
-    loop 每 5s（或 cron --once）
+    loop 每 5s（或 cron --once，watch --all 遍历全部收件人）
         W->>DB: claim_one：pending → claimed（租约+token）
         W->>T: tern wait 静默门 idle=1500
         alt pane 忙 或 命中审批词表
@@ -73,7 +86,7 @@ sequenceDiagram
     end
 
     G->>T: 在 pane 内看到通知
-    G->>DB: python agentmsg.py read N（→ read）
+    G->>DB: 通知里的取信命令 read N（自带 --db，与 cwd 无关）
     G->>G: 执行任务（工具调用）
     G->>DB: reply N "结果"（→ done）
 
@@ -135,7 +148,7 @@ python agentmsg.py inbox controller --all
 
 watcher 用 `hc get <t> --json` 读 OSC 7501 状态门（仅 `idle`/`done` 可投），用 `hc send <t> <固定通知>` 原子提交文本+回车；通知只含消息 ID 与取信指引，正文由收件方 `agentmsg read <id>` 自取。`blocked` 时 `hc send` 自行拒绝，适配器绝不使用 `--force`。`hc` 走 core socket，无环境变量门。
 
-`delivered` 仍只代表输入被接受；执行与回执按消息 ID 走 `reply` / `wait`。远程机器（`machine/t7`）地址可照常投递，但 `.agent-mail/mail.db` 按项目 cwd 隔离，跨机器需共享目录或显式 `--db`。
+`delivered` 仍只代表输入被接受；执行与回执按消息 ID 走 `reply` / `wait`。远程机器（`machine/t7`）地址可照常投递，但账本不能放网络文件系统——WAL 不支持 NFS/SMB，跨机器共享目录会损坏库；跨机器须走服务边界或显式 `--db` 各自记账。
 
 单测：`python -B -m unittest tests.test_agentmsg_hc -v`（全 mock，不接触真实终端）。
 
@@ -155,4 +168,4 @@ Tern 忙碌信号来自 `tern inspect --json`（隔离实验，2026-10-30）：�
 - Tern 与 hc 两条通道共用的终端通知现在**只含可信消息 ID 与固定取信指引**，不再插入消息正文、主题、发件人或内容预览。
 - `delivered` 只代表投递动作被终端接受，不代表已读；`read` 不代表任务完成，`done` 不代表 ANWG 的 WorkUnit.ACCEPTED。
 - hc `hc get --json` 返回 JSON 无效或状态未知时 fail-closed。若提交超时仍可能已投递，收件方必须以消息 ID 去重，不能重复执行正式任务。
-- 如 Agent 当前工作目录不是仓库根目录，须确保可以执行 `python agentmsg.py read <id>`，且各 Agent 使用相同的 `.agent-mail/mail.db`；后续可增加显式脚本路径与 DB 路径传递。
+- 取信通知自带绝对 `--db` 的完整命令（`agentmsg --db … read <id>`，无 shim 时为 `python …/agentmsg.py --db … read <id>`），收件人在任何 cwd 执行都落到同一个库，不再依赖终端当时所在目录。

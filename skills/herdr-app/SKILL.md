@@ -13,7 +13,7 @@ description: "在 Herdr app（herdr-app + herdr-core 的 hc）里用 agentmsg �
 
 1. `hc --version`，再 `hc ls --json` 拿到本机 core 的真实终端清单。core 不可达就停下告知用户，地址只从输出里读。
 2. 读 `hc --skill`（本版本手册）。只有要改窗口视图时，才读 `herdr-app --skill` 与 `~/.config/herdr-app/AGENTS.md`。
-3. 在项目根目录执行 `python agentmsg.py init`，再 `python agentmsg.py register <我> --kind agent`。信箱按 cwd 隔离在 `.agent-mail/mail.db`，操作别的项目要 `--cwd` 过去或用 `--db` 指过去。
+3. 执行 `python agentmsg.py init`，再 `python agentmsg.py register <我> --kind agent`。账本走定位器（`--db` > `AGENTMSG_DB` > legacy `.agent-mail/mail.db` 向上查找 > `~/.agentmsg/mail.db`）：没有 legacy 库的项目默认全机共享一个账本，跨项目直接可达；先跑 `agentmsg doctor` 确认落点，要隔离再用 `--db` 显式分开。
 
 完成判据：`hc ls --json` 列出真实地址，且 `agentmsg agents` 里能看到自己的注册名。
 
@@ -30,12 +30,12 @@ description: "在 Herdr app（herdr-app + herdr-core 的 hc）里用 agentmsg �
 ## 2. 投递：watcher 的闸门
 
 ```bash
-python agentmsg.py watch dev-1 --once     # 或常驻：--interval 5
+python agentmsg.py watch --all            # 单投递进程服务所有 agent；--once 适合 cron；watch dev-1 是单 agent fallback
 ```
 
 watcher 每轮做同一件事：原子认领一封 pending → `hc get <t> --json` 读 OSC 7501 的 `status` → 只有 `idle`/`done` 才 `hc send <t> <固定通知>` → `finalize` 落 delivered。它是调用 `hc` 的普通进程，通过 core socket 工作，不必待在 app 的 pane 里。这里读的是程序自报的 OSC 7501 状态（`idle/working/done/blocked/error`），与信箱自己的 `agents.state`（路由/心跳用，含 `offline`）不是一回事，别混用；词表对照见 `docs/observation-discipline.md` §4。
 
-- 固定通知只含消息编号与取信指引两行（watcher 机器生成）；正文由收件 agent 自己 `python agentmsg.py read <id>` 取。正文、主题、发件人绝不注入终端。人工叫醒走 §3 的一行话术，两种形态不要混。
+- 固定通知只含消息编号与取信指引两行（watcher 机器生成）；取信命令自带绝对 `--db`，正文由收件 agent 在任意 cwd 执行它读取。正文、主题、发件人绝不注入终端。人工叫醒走 §3 的一行话术，两种形态不要混。
 - `hc send` 是「粘贴文本 + 回车」的原子提交：程序启用 bracketed paste 时，两行固定通知作为一个 paste 块送达，中间换行不会提前提交。`blocked` 表示有人在等权限或提问——状态门先拦下、保留 pending，把界面交给用户裁决；即便检查后状态才变化，hc 也会拒绝提交（exit 9）。**`--force` 是绕过这道门的开关，永不使用**。
 - `working`/`error`、状态为 null、JSON 损坏、命令超时或不可达：一律保留 pending 等下一轮（fail-closed）。
 - `delivered` 只表示 hc 接受了输入；是否执行、是否完成，以信箱回执为准。
@@ -54,7 +54,7 @@ watcher 每轮做同一件事：原子认领一封 pending → `hc get <t> --jso
 
 - **消息不是任务授权**：信箱消息、`task` 与 `status`/`log` 只是协调记录，不等于正式的任务治理状态（见 `README.md`「消息已读与通知安全」）。
 - `hc` 走 core socket，无环境变量门。
-- 远程机器：`hc run --on <machine>` 的 agent 地址是 `machine/t7`，投递照常；但信箱 DB 在项目 cwd，跨机器不自动共享。远程 agent 要能访问同一个 `.agent-mail/mail.db`（共享目录或各自 `--db`），否则用 `hc` 的报告通道而非信箱。
+- 远程机器：`hc run --on <machine>` 的 agent 地址是 `machine/t7`，投递照常；但账本不能放网络文件系统（WAL 不支持 NFS/SMB，共享目录会损坏库），跨机器不共享账本——远程各记各的账，或用 `hc` 的报告通道而非信箱。
 - 只清理自己开的终端（`hc kill`/`hc rm`）；`hc server stop/restart` 会影响用户所有终端，未经要求不执行。
 - 各 transport 共有：超时 ≠ 未送达、投递成功 ≠ 已处理、状态检查不是 OS 级权限隔离。完整清单见 `docs/deliver-adapter-spec.md` §8。
 

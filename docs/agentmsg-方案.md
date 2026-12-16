@@ -2,6 +2,12 @@
 
 > 版本：**v2.1（2026-10-15 可靠性评审后）**，交付物：`agentmsg.py`（单文件，仅 Python 标准库）+ `tests/test_agentmsg.py`（28 项回归）
 > 配套：tern 编排 skill（`skills/tern/SKILL.md`）
+>
+> **2026-12-16 修订（S0/S1 落地）**：账本不再默认 `<cwd>/.agent-mail/mail.db`——改为定位器解析
+>（`--db` > `AGENTMSG_DB` > legacy `.agent-mail/mail.db` 向上查找 > `~/.agentmsg/mail.db`），
+> 无 legacy 库时全机共享一个账本；取信通知改为自带绝对 `--db` 的完整命令，与 cwd 无关；
+> 新增单投递进程 `watch --all`（推荐）与 `doctor`。正文遗留的「按 cwd 分库」描述以本段为准；
+> 演进依据见 `docs/research-local-relay.md`。
 
 ---
 
@@ -110,7 +116,7 @@ CREATE TABLE status_log(
 ## 4. CLI 参考（`agentmsg.py`）
 
 ```bash
-python agentmsg.py [--db PATH] <子命令>      # 默认 db：<cwd>/.agent-mail/mail.db
+python agentmsg.py [--db PATH] <子命令>      # 默认 db：定位器解析（见文首修订与 agentmsg doctor）
 
 init                                        # 进新项目第一步（建库+WAL，幂等）
 register NAME [--kind K] [--block ID]       # 注册/更新，register 即心跳
@@ -264,14 +270,14 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 
 ```bash
 # 一次性：把 agentmsg.py 放进 PATH 或固定目录（零依赖，无需安装）
-# 每个项目：
+# 建库一次（定位器落点，默认 ~/.agentmsg/mail.db；仅 legacy 项目库才需要 .gitignore）：
 python agentmsg.py init
-echo ".agent-mail/" >> .gitignore
 # split 新 agent pane 后，编排方一行注册（id 就在手边，不让 agent 自探测）：
 tern run <新block-id> "python agentmsg.py register <名字> --kind claude --block <新block-id>"
-# 投递器二选一：
-agentmsg watch <名字>                     # 常驻（独立终端/后台）
-# 或 crontab：*/1 * * * * python agentmsg.py watch <名字> --once
+# 投递器二选一（推荐单进程 relay）：
+agentmsg watch --all                       # 常驻：一个进程服务所有 tern/hc agent（独立终端/后台）
+# 或 crontab：*/1 * * * * agentmsg watch --all --once
+# fallback：agentmsg watch <名字>（单 agent 旧形态；与 relay 同时跑不出错，但没必要）
 ```
 
 约定：**任务正文永远不要写死 msg id**（发送时 id 未定）——通知里带真实 id，agent 按它取信。

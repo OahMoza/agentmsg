@@ -90,11 +90,11 @@ tern run <新block-id> "python agentmsg.py register <名字> --kind claude --blo
 
 - **claude 建议 `--permission-mode bypassPermissions`**（实测全协议闭环：read→reply→done；默认 auto mode 的分类器不可用会卡权限门）。
 - 安检词表已适配：`bypass permissions on` 是模式指示不是审批框，不会误跳过。
-- **信箱按项目隔离**（`<cwd>/.agent-mail/mail.db`）：对别的项目里的 agent 操作 agentmsg 必须 `--cwd` 到那个项目（或 `--db` 指过去）。**发信前先在该项目信箱注册自己的发件人名**：`agentmsg register <名字> --kind agent`——`send` 与 `reply` 都校验发件人，未注册直接拒；`human` 免注册。
+- **账本走定位器**（`--db` > `AGENTMSG_DB` > legacy `.agent-mail/mail.db` 向上查找 > `~/.agentmsg/mail.db`）：没有 legacy 库时全机共享一个账本，跨项目直接发；不确定落点先 `agentmsg doctor`，要隔离再显式 `--db`。**发信前先注册自己的发件人名**：`agentmsg register <名字> --kind agent`——`send` 与 `reply` 都校验发件人，未注册直接拒；`human` 免注册。
 - **已存在的活 pane 也能接入**，不必 split 新开：`agentmsg register <名字> --kind omp --block <现存id>`（注册仍由编排方做，别让 agent 自探测）。
 - `reply` 正文是**位置参数**：`agentmsg reply <id> "正文"`，没有 `--body`；长产物用 `--file`。
 
-任务正文里**永远不要写死 msg id**（发送时 id 还没定）；agent 按通知里的 id 自己取信（`python agentmsg.py read <通知里的id>`）。通知只包含消息 ID 和固定取信指引，不注入原消息正文。
+任务正文里**永远不要写死 msg id**（发送时 id 还没定）；agent 按通知里的 id 自己取信——通知自带完整取信命令（含绝对 `--db`，任意 cwd 可执行）。通知只包含消息 ID 和固定取信指引，不注入原消息正文。
 
 **单向通知（UDP 语义）**：`send` 本身就是数据报——不需要反馈就别建回执层。`agentmsg send <我> <对方> "…" --kind notify` 发完即走：不 `wait`、不查回执，通知话术写明"读完即可，无需回复"。接收方 `read` 后不回信，可 `done <id> --by <我>` 清 pending（唯一的可选 ACK）。广播 = 循环多次 `send`。协议语义详见方案 §5.4。
 
@@ -120,7 +120,7 @@ tern run <新block-id> "python agentmsg.py register <名字> --kind claude --blo
 
 ## 黄金集（实测可用序列，直接抄）
 
-> 2026-10-16 在 tern 0.8.4 + omp/claude 上逐条跑通。信箱命令一律先 `--cwd` 到目标项目（信箱按项目隔离）。
+> 2026-10-16 在 tern 0.8.4 + omp/claude 上逐条跑通。信箱命令在任意 cwd 可执行（定位器自动落共享账本；legacy 项目库按其 cwd 向上查找沿用）。
 
 ### G1 给另一个 omp 发消息并收回执（全链路）
 
@@ -181,7 +181,7 @@ python agentmsg.py inbox <我的名字>     # 看到 reply → 链路通
 ### G6 新项目冷启动
 
 ```bash
-python agentmsg.py init                          # 建 <cwd>/.agent-mail/mail.db；.agent-mail/ 记得加 .gitignore
+python agentmsg.py init                          # 按定位器建库（默认 ~/.agentmsg/mail.db）；仅 legacy 项目库才把 .agent-mail/ 加 .gitignore
 python agentmsg.py register <我的名字> --kind agent
 # 接下来：G2/G3 接入 agent，G1 派活
 ```
