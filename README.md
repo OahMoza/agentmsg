@@ -28,6 +28,13 @@ python agentmsg.py reply 42 "全绿"                # 按 id 回信
 python agentmsg.py done 42 --by dev               # 仅收件人可标记完成
 ```
 
+身份声明（声明而非验证，本机互信）：`read`/`reply` 可带 `--as <地址>`（或 `AGENTMSG_AS`），
+声明与收件人不符即拒；`human` 可读全部且不扰动状态机。通知里的取信命令已自带 `--as`。
+
+scope 寻址（可选）：地址可以是 `project/name`，如 `itcr/dev-1`。注册时用全写或
+`register dev-1 --project itcr`；裸名注册照旧是 legacy 全局地址。裸名解析顺序：
+精确命中 → 当前 project scope → 全局同角色（歧义报错列候选）。跨项目发信直接写全地址即可。
+
 投递进程（推荐单进程 relay，一个进程服务所有 agent）：
 
 ```bash
@@ -35,6 +42,23 @@ python agentmsg.py watch --all           # 常驻：轮询所有 tern/hc 收件�
 python agentmsg.py watch --all --once    # 抽干可投队列即退出，适合 cron
 python agentmsg.py watch tester          # fallback：只服务单个 agent 的旧形态
 ```
+
+relay 常驻部署示例（systemd user unit，崩溃自启）：
+
+```ini
+# ~/.config/systemd/user/agentmsg-relay.service
+[Unit]
+Description=agentmsg relay
+
+[Service]
+ExecStart=/usr/bin/python3 /path/to/agentmsg.py watch --all
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+`systemctl --user enable --now agentmsg-relay`。崩溃滞留的认领由租约过期回收（relay 每分钟顺手做），pending 不丢。
 
 ## 命令一览
 
