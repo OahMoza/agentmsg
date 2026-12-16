@@ -133,6 +133,8 @@ def connect(args, register=True):
         conn.execute("ALTER TABLE agents ADD COLUMN hc_target TEXT")
     if "transport" not in cols:
         conn.execute("ALTER TABLE agents ADD COLUMN transport TEXT NOT NULL DEFAULT 'tern'")
+    if "project" not in cols:
+        conn.execute("ALTER TABLE agents ADD COLUMN project TEXT")
     mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
     if "delivered_at" not in mcols:
         conn.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
@@ -142,6 +144,11 @@ def connect(args, register=True):
         conn.execute("ALTER TABLE messages ADD COLUMN claim_token TEXT")
     if "done_by" not in mcols:
         conn.execute("ALTER TABLE messages ADD COLUMN done_by TEXT")
+    if "sender_project" not in mcols:
+        conn.execute("ALTER TABLE messages ADD COLUMN sender_project TEXT")
+    if "recipient_project" not in mcols:
+        conn.execute("ALTER TABLE messages ADD COLUMN recipient_project TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_rproject ON messages(recipient_project, recipient, status, id)")
     prune(conn, p)  # 懒清理，不设 cron
     recover_claims(conn)  # 崩溃滞留的认领过期回收（任何命令顺手做）
     if register:
@@ -201,6 +208,43 @@ def out(rows, cols, as_json):
     for r in rows:
         print("  ".join(f"{c}={r[c]}" for c in cols if r[c] is not None))
 
+RESERVED_NAMES = {"human", "relay", "system", "board"}  # human 是特殊收件人；其余防与设施撞名
+
+
+def current_project(a):
+    """project 上下文（解析/注册 scope 用）：--project > AGENTMSG_PROJECT > git 根目录名 > cwd 名。"""
+    return getattr(a, "project", None) or os.environ.get("AGENTMSG_PROJECT") or guess_project()
+
+
+def split_scoped(name):
+    """'proj/dev' → ('proj','dev')；否则 (None, name)。"""
+    proj, sep, role = name.partition("/")
+    return (proj, role) if sep else (None, name)
+
+
+def resolve_name(conn, name, project):
+    """裸名解析。含 / 或 human → 原样；否则：
+    legacy 裸名精确命中（地址不可变：已存在的地址不被 scope 静默重定向，reply 重发也靠它）
+    → 当前 project scope → 全局同角色搜索，多处命中报歧义。
+    查无此人时原样返回，由 need_agent 的「未注册」报错兜底。"""
+    if not name or "/" in name or name == "human":
+        return name
+    if conn.execute("SELECT 1 FROM agents WHERE name=?", (name,)).fetchone():
+        return name  # legacy 裸名本身是完整地址（scope=''），精确命中永远优先
+    if project:
+        scoped = f"{project}/{name}"
+        if conn.execute("SELECT 1 FROM agents WHERE name=?", (scoped,)).fetchone():
+            return scoped
+    cands = [r["name"] for r in conn.execute(
+        "SELECT name FROM agents WHERE instr(name, '/') > 0 "
+        "AND substr(name, instr(name, '/') + 1) = ?", (name,)).fetchall()]
+    if len(cands) == 1:
+        return cands[0]
+    if len(cands) > 1:
+        die(f"裸名 '{name}' 歧义，候选: {sorted(cands)}——用完整地址 project/name 或 --project 限定")
+    return name
+
+
 def need_agent(conn, name, role="收件人"):
     if name == "human":
         return
@@ -210,7 +254,7 @@ def need_agent(conn, name, role="收件人"):
 
 def cmd_wait(a):
     conn = connect(a)
-    cond, params = "recipient=? AND id>?", [a.to, a.after_id]
+    cond, params = "recipient=? AND id>?", [resolve_name(conn, a.to, current_project(a)), a.after_id]
     if a.kind:
         cond += " AND kind=?"
         params.append(a.kind)
@@ -231,10 +275,10 @@ def cmd_wait(a):
 def cmd_agents(a):
     conn = connect(a)
     rows = conn.execute(
-        "SELECT name,kind,transport,tern_block_id,hc_target,state,state_updated_at,"
+        "SELECT name,kind,project,transport,tern_block_id,hc_target,state,state_updated_at,"
         "(state_updated_at < datetime('now',?)) AS stale "
         "FROM agents ORDER BY name", (f"-{STALE_MINUTES} minutes",)).fetchall()
-    out(rows, ("name", "kind", "transport", "tern_block_id", "hc_target", "state", "state_updated_at", "stale"), a.json)
+    out(rows, ("name", "kind", "project", "transport", "tern_block_id", "hc_target", "state", "state_updated_at", "stale"), a.json)
 
 def cmd_sweep(a):
     conn = connect(a)
@@ -471,6 +515,7 @@ def cmd_watch(a):
     if not a.name:
         die("watch 需要 <name> 或 --all")
     conn = connect(a)
+    a.name = resolve_name(conn, a.name, current_project(a))
     if not conn.execute("SELECT 1 FROM agents WHERE name=?", (a.name,)).fetchone():
         die(f"未注册的 agent: {a.name}")
     lockfile = db_path(a).parent / f"watch-{a.name}.lock"
@@ -576,9 +621,25 @@ def cmd_register(a):
     conn = connect(a)
     if sum(x is not None for x in (a.block, a.hc_target)) > 1:
         die("不可同时指定 --block (Tern) 和 --hc-target (herdr-core)")
+    # scope 化（先加能力不改默认）：显式 project/name 或 --project/AGENTMSG_PROJECT 才进 scope；
+    # 裸名照旧是 legacy 全局地址（大小写保留）。scope 名一律归一小写，防 Dev/dev 双地址。
+    name = a.name
+    proj = getattr(a, "project", None) or os.environ.get("AGENTMSG_PROJECT")
+    if "/" in name:
+        p, role = split_scoped(name)
+        if not p or not role or "/" in role:
+            die(f"地址须为 project/name 恰好两段: '{name}'")
+        name = f"{p.lower()}/{role.lower()}"
+    elif proj:
+        name = f"{proj.lower()}/{name.lower()}"
+    if name.strip() != name or any(c in name for c in " \t\n\r"):
+        die(f"地址不可含空白字符: '{name}'")
+    if name.lower() in RESERVED_NAMES:
+        die(f"'{name}' 是保留名（{sorted(RESERVED_NAMES)}），不可注册")
+    project, _ = split_scoped(name)
     old = conn.execute(
         "SELECT kind,tern_block_id,hc_target,transport,state FROM agents WHERE name=?",
-        (a.name,)).fetchone()
+        (name,)).fetchone()
     if a.hc_target is not None:
         transport, block, hc_target = "hc", None, a.hc_target
     elif a.block is not None:
@@ -597,35 +658,42 @@ def cmd_register(a):
     state = "idle" if changed else old["state"] or "idle"
     conn.execute("BEGIN IMMEDIATE")
     conn.execute(
-        "INSERT INTO agents(name,kind,tern_block_id,hc_target,transport,state,state_updated_at) "
-        "VALUES(?,?,?,?,?,?,datetime('now')) "
+        "INSERT INTO agents(name,kind,tern_block_id,hc_target,transport,state,state_updated_at,project) "
+        "VALUES(?,?,?,?,?,?,datetime('now'),?) "
         "ON CONFLICT(name) DO UPDATE SET "
         "kind=COALESCE(excluded.kind,agents.kind),"
         "tern_block_id=excluded.tern_block_id,"
         "hc_target=excluded.hc_target,"
         "transport=excluded.transport,"
         "state=excluded.state,"
-        "state_updated_at=datetime('now')",
-        (a.name, a.kind, block, hc_target, transport, state))
+        "state_updated_at=datetime('now'),"
+        "project=COALESCE(excluded.project,agents.project)",
+        (name, a.kind, block, hc_target, transport, state, project))
     conn.commit()
     shown = hc_target if transport == "hc" else block
-    print(f"ok: {a.name} (kind={a.kind} transport={transport} target={shown})")
+    print(f"ok: {name} (kind={a.kind} transport={transport} target={shown})")
 
 def cmd_send(a):
     conn = connect(a)
-    need_agent(conn, a.sender, "发件人")
-    need_agent(conn, a.to, "收件人")
+    proj = current_project(a)
+    sender = resolve_name(conn, a.sender, proj)
+    to = resolve_name(conn, a.to, proj)
+    need_agent(conn, sender, "发件人")
+    need_agent(conn, to, "收件人")
     r = conn.execute(
         "SELECT state, (state_updated_at < datetime('now',?)) AS stale FROM agents WHERE name=?",
-        (f"-{STALE_MINUTES} minutes", a.to)).fetchone()
+        (f"-{STALE_MINUTES} minutes", to)).fetchone()
     if r and r["stale"] and r["state"] != "offline":
-        print(f"warn: {a.to} 状态 {r['state']} 已超 {STALE_MINUTES} 分钟未更新，可能已死——先 sweep 或等它自证", file=sys.stderr)
+        print(f"warn: {to} 状态 {r['state']} 已超 {STALE_MINUTES} 分钟未更新，可能已死——先 sweep 或等它自证", file=sys.stderr)
     body = a.body if a.body is not None else sys.stdin.read()
     thread = a.thread or f"t{secrets.token_hex(3)}"
+    sender_project, _ = split_scoped(sender)
+    recipient_project, _ = split_scoped(to)
     conn.execute("BEGIN IMMEDIATE")
     cur = conn.execute(
-        "INSERT INTO messages(sender,recipient,thread_id,kind,subject,body) VALUES(?,?,?,?,?,?)",
-        (a.sender, a.to, thread, a.kind, a.subject, body))
+        "INSERT INTO messages(sender,recipient,thread_id,kind,subject,body,sender_project,recipient_project) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (sender, to, thread, a.kind, a.subject, body, sender_project, recipient_project))
     mid = cur.lastrowid
     if a.file:
         src = Path(a.file)
@@ -636,14 +704,20 @@ def cmd_send(a):
         shutil.copyfile(src, dest)
         conn.execute("UPDATE messages SET payload_path=? WHERE id=?", (str(dest), mid))
     conn.commit()
-    print(f"ok: msg {mid} → {a.to} thread={thread}")
+    print(f"ok: msg {mid} → {to} thread={thread}")
 
 def cmd_inbox(a):
     conn = connect(a)
+    proj = current_project(a)
+    agent = resolve_name(conn, a.agent, proj)
     st = "" if a.all else " AND status='pending'"
+    cond, params = f"recipient=?{st}", [agent]
+    if getattr(a, "project", None) or os.environ.get("AGENTMSG_PROJECT"):
+        cond += " AND sender_project=?"  # legacy 裸名 sender 无 project：过滤模式下本就不属于任何项目
+        params.append(proj)
     rows = conn.execute(
         f"SELECT id,sender,thread_id,kind,subject,status,created_at FROM messages "
-        f"WHERE recipient=?{st} ORDER BY id", (a.agent,)).fetchall()
+        f"WHERE {cond} ORDER BY id", params).fetchall()
     out(rows, ("id", "sender", "thread_id", "kind", "subject", "status", "created_at"), a.json)
 
 def caller_identity(a):
@@ -709,13 +783,14 @@ def cmd_done(a):
 
 def cmd_status(a):
     conn = connect(a)
-    if not conn.execute("SELECT 1 FROM agents WHERE name=?", (a.agent,)).fetchone():
-        die(f"未注册的 agent '{a.agent}'，先 register 再报状态")
+    agent = resolve_name(conn, a.agent, current_project(a))
+    if not conn.execute("SELECT 1 FROM agents WHERE name=?", (agent,)).fetchone():
+        die(f"未注册的 agent '{agent}'，先 register 再报状态")
     conn.execute("BEGIN IMMEDIATE")
-    conn.execute("INSERT INTO status_log(agent,state,detail) VALUES(?,?,?)", (a.agent, a.state, a.detail))
-    conn.execute("UPDATE agents SET state=?, state_updated_at=datetime('now') WHERE name=?", (a.state, a.agent))
+    conn.execute("INSERT INTO status_log(agent,state,detail) VALUES(?,?,?)", (agent, a.state, a.detail))
+    conn.execute("UPDATE agents SET state=?, state_updated_at=datetime('now') WHERE name=?", (a.state, agent))
     conn.commit()
-    print(f"ok: {a.agent} → {a.state}")
+    print(f"ok: {agent} → {a.state}")
 
 def cmd_log(a):
     conn = connect(a)
@@ -766,19 +841,23 @@ def cmd_selfcheck(a):
 def build():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--db", default=None, help="账本路径；缺省走定位器：--db > AGENTMSG_DB > legacy .agent-mail > ~/.agentmsg")
+    p.add_argument("--project", default=None, help="project 上下文：裸名解析 scope（缺省取 AGENTMSG_PROJECT 或 git 根目录名）")
     s = p.add_subparsers(dest="cmd", required=True)
     s.add_parser("init").set_defaults(fn=cmd_init)
     q = s.add_parser("agents"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_agents)
     q = s.add_parser("wait"); q.add_argument("to"); q.add_argument("--expect", type=int, default=1)
     q.add_argument("--after-id", type=int, default=0, dest="after_id"); q.add_argument("--kind")
     q.add_argument("--thread", action="append", help="只等这些 thread 的回信（可重复，防跨任务串信）")
-    q.add_argument("--timeout", type=int, default=600); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_wait)
+    q.add_argument("--timeout", type=int, default=600); q.add_argument("--json", action="store_true"); q.add_argument("--project", default=argparse.SUPPRESS); q.set_defaults(fn=cmd_wait)
     q = s.add_parser("register"); q.add_argument("name"); q.add_argument("--kind"); q.add_argument("--block", type=int)
+    q.add_argument("--project", default=argparse.SUPPRESS, help="scope 化注册：裸名注册为 project/name（也可用 AGENTMSG_PROJECT）")
     q.add_argument("--hc-target", help="herdr-core (hc) 的终端地址：t7 / name / machine/t7；切换绑定时清除 Tern block")
     q.set_defaults(fn=cmd_register)
     q = s.add_parser("send"); q.add_argument("sender"); q.add_argument("to"); q.add_argument("body", nargs="?")
+    q.add_argument("--project", default=argparse.SUPPRESS, help="裸名解析 scope（缺省取 AGENTMSG_PROJECT 或 git 根目录名）")
     q.add_argument("--kind", default="note"); q.add_argument("--thread"); q.add_argument("--subject"); q.add_argument("--file"); q.set_defaults(fn=cmd_send)
-    q = s.add_parser("inbox"); q.add_argument("agent"); q.add_argument("--all", action="store_true"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_inbox)
+    q = s.add_parser("inbox"); q.add_argument("agent"); q.add_argument("--all", action="store_true"); q.add_argument("--json", action="store_true")
+    q.add_argument("--project", default=argparse.SUPPRESS, help="解析 scope + 只看该 project 的来信"); q.set_defaults(fn=cmd_inbox)
     q = s.add_parser("read"); q.add_argument("id", type=int); q.add_argument("--json", action="store_true")
     q.add_argument("--as", dest="as_", help="身份声明：我是哪个地址（缺省取 AGENTMSG_AS；human 可读全部）"); q.set_defaults(fn=cmd_read)
     q = s.add_parser("reply"); q.add_argument("id", type=int); q.add_argument("body")
@@ -786,7 +865,8 @@ def build():
     q = s.add_parser("done"); q.add_argument("id", type=int)
     q.add_argument("--by", required=True, help="标记人：必须是该消息的收件人（human 例外）")
     q.set_defaults(fn=cmd_done)
-    q = s.add_parser("status"); q.add_argument("agent"); q.add_argument("state"); q.add_argument("detail", nargs="?"); q.set_defaults(fn=cmd_status)
+    q = s.add_parser("status"); q.add_argument("agent"); q.add_argument("state"); q.add_argument("detail", nargs="?")
+    q.add_argument("--project", default=argparse.SUPPRESS); q.set_defaults(fn=cmd_status)
     q = s.add_parser("log"); q.add_argument("agent", nargs="?"); q.add_argument("--days", type=int, default=30); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_log)
     s.add_parser("selfcheck").set_defaults(fn=cmd_selfcheck)
     s.add_parser("sweep").set_defaults(fn=cmd_sweep)
@@ -797,6 +877,7 @@ def build():
     q = tt.add_parser("set"); q.add_argument("id", type=int); q.add_argument("state"); q.add_argument("--assign"); q.set_defaults(fn=cmd_task_set)
     q = s.add_parser("watch"); q.add_argument("name", nargs="?"); q.add_argument("--interval", type=float, default=5)
     q.add_argument("--all", action="store_true", help="单投递进程：一个进程服务所有 tern/hc agent（S1 推荐）")
+    q.add_argument("--project", default=argparse.SUPPRESS)
     q.add_argument("--once", action="store_true", help="投完当前 pending 即退出（适合 cron）"); q.set_defaults(fn=cmd_watch)
     return p
 
