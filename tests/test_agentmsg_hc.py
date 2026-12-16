@@ -163,8 +163,9 @@ class TestHcTransport(unittest.TestCase):
                     self.assertEqual(len(cli.sends()), 1)
                     send = cli.sends()[0]
                     self.assertEqual(
-                        send, [ah.HC, "send", "--json", "t7", am.notify_text({"id": mid})])
-                    self.assertIn(f"python agentmsg.py read {mid}", send[4])
+                        send, [ah.HC, "send", "--json", "t7", am.notify_text({"id": mid}, Path(self.db))])
+                    self.assertIn(f"read {mid}", send[4])
+                    self.assertIn(str(self.db), send[4])  # 取信命令自带绝对 --db
                     self.assertNotIn("敏感内容", send[4])
                     self.assertNotIn("--force", send)
                     self.assertNotIn("--if", send)

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""agentmsg — 项目内 agent 信箱（SQLite 单文件，零依赖）
+"""agentmsg — 本机 agent 信箱（SQLite 单文件，零依赖）
 
-每进一个新项目执行一次 `agentmsg init`，建 <cwd>/.agent-mail/mail.db。
-把 `.agent-mail/` 加进 .gitignore（运行时状态不入库）。
+账本定位器解析顺序：`--db` > `AGENTMSG_DB` > legacy（cwd 向上找 .agent-mail/mail.db）
+> `$AGENTMSG_HOME/mail.db`（默认 ~/.agentmsg/mail.db）。`agentmsg doctor` 打印解析结果。
 
 约定：
   - 发件人与收件人必须是已注册 agent（"human" 免注册）
   - 消息短文本放 body，长内容用 --file 存附件
   - status_log 只保留近 30 天，任何命令都会顺手清理
 """
-import argparse, json, os, secrets, shutil, sqlite3, subprocess, sys, tempfile, time, uuid
+import argparse, json, os, secrets, shlex, shutil, sqlite3, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 
 STALE_MINUTES = 15  # ponytail: 状态租约固定 15 分钟；要可调再加 --stale
@@ -81,8 +81,37 @@ CREATE TABLE IF NOT EXISTS status_log(
 CREATE INDEX IF NOT EXISTS idx_status_agent ON status_log(agent, created_at);
 """
 
+def resolve_db(explicit=None, cwd=None, env=None):
+    """账本定位器（S0）。返回 (Path, source)，source ∈ explicit/env/legacy/home。
+
+    顺序：--db > AGENTMSG_DB > legacy（cwd 向上找 .agent-mail/mail.db，沿用旧项目库）
+    > $AGENTMSG_HOME/mail.db（默认 ~/.agentmsg/mail.db）。
+    """
+    env = os.environ if env is None else env
+    cwd = Path.cwd() if cwd is None else Path(cwd)
+    if explicit:
+        return Path(explicit).expanduser(), "explicit"
+    if env.get("AGENTMSG_DB"):
+        return Path(env["AGENTMSG_DB"]).expanduser(), "env"
+    for d in (cwd, *cwd.parents):
+        legacy = d / ".agent-mail" / "mail.db"
+        if legacy.is_file():
+            return legacy, "legacy"
+    home = Path(env["AGENTMSG_HOME"]).expanduser() if env.get("AGENTMSG_HOME") else Path.home() / ".agentmsg"
+    return home / "mail.db", "home"
+
+
 def db_path(args):
-    return Path(args.db)
+    """解析账本路径（每份参数缓存一次）；legacy 解析打一行迁移提示，推用户搬库。"""
+    p = getattr(args, "db_resolved", None)
+    if p is None:
+        p, source = resolve_db(args.db)
+        args.db_resolved = p
+        args.db_source = source
+        if source == "legacy":
+            print(f"note: 沿用 legacy 账本 {p}（建议迁入 ~/.agentmsg/mail.db；"
+                  f"AGENTMSG_DB 或 --db 可覆盖，doctor 看解析）", file=sys.stderr)
+    return p
 
 def connect(args, register=True):
     """打开数据库连接。register=False 用于测试自管生命周期的连接，不进统一关闭登记。"""
@@ -255,10 +284,26 @@ def _tern(block, *rest, timeout=15):
 def capture(block):
     return _tern(block).stdout
 
-def notify_text(row):
+def conn_db_file(conn):
+    """连接打开的库文件绝对路径（SQLite database_list 即使相对路径打开也返回绝对）。"""
+    return Path(conn.execute("PRAGMA database_list").fetchone()["file"])
+
+
+def read_command(mid, db):
+    """cwd 无关的取信命令：自带绝对 --db，收件人在任何目录执行都打到同一个库。
+    PATH 上有 agentmsg shim 用短形态；否则 sys.executable + 脚本绝对路径，自给自足。"""
+    dbq = shlex.quote(str(db))
+    if shutil.which("agentmsg"):
+        return f"agentmsg --db {dbq} read {mid}"
+    py = shlex.quote(sys.executable or "python3")
+    script = shlex.quote(str(Path(__file__).resolve()))
+    return f"{py} {script} --db {dbq} read {mid}"
+
+
+def notify_text(row, db):
     """只注入可信消息 ID 和固定取信指引，不拼接任何用户可控元数据或正文。"""
     mid = int(row["id"])
-    return f"[agentmsg] 新消息 msg {mid}。\n取信: python agentmsg.py read {mid}"
+    return f"[agentmsg] 新消息 msg {mid}。\n取信: {read_command(mid, db)}"
 
 def claim_one(conn, name):
     """A：pending →(原子认领)→ claimed+租约+token。返回 None=没消息 / True=被抢 / dict=认领成功。"""
@@ -322,7 +367,7 @@ def deliver_one(conn, name):
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——pane 疑似在等审批/提问，保持 pending 稍后重试", file=sys.stderr)
             return "skipped"
-        _tern(ag["tern_block_id"], "paste", notify_text(row))
+        _tern(ag["tern_block_id"], "paste", notify_text(row, conn_db_file(conn)))
         _tern(ag["tern_block_id"], "keys", "enter")
         if finalize(conn, row["id"], row["claim_token"]):
             print(f"delivered: msg {row['id']} → {name} (block {ag['tern_block_id']})")
@@ -348,7 +393,7 @@ def deliver_one_hc(conn, name, target):
     row = got
     try:
         from agentmsg_hc import submit_notification
-        if not submit_notification(target, notify_text(row)):
+        if not submit_notification(target, notify_text(row, conn_db_file(conn))):
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——hc 终端非 idle/done 或状态未知，保持 pending", file=sys.stderr)
             return "skipped"
@@ -400,9 +445,82 @@ def cmd_watch(a):
     finally:
         lockfile.unlink(missing_ok=True)
 
+def guess_project(cwd=None):
+    """项目名猜测：cwd 向上找 .git 取根目录名；找不到取 cwd 名（与 CONTEXT.md 一致）。"""
+    cwd = Path.cwd() if cwd is None else Path(cwd)
+    for d in (cwd, *cwd.parents):
+        if (d / ".git").exists():
+            return d.name
+    return cwd.name
+
+
+def cmd_doctor(a):
+    """只读体检：打印定位器解析、运行环境与账本现状。不建库、不迁移、不清理。"""
+    p, source = resolve_db(a.db)
+    info = {
+        "db": str(p), "source": source, "exists": p.is_file(),
+        "script": str(Path(__file__).resolve()),
+        "python": f"{sys.executable} ({sys.version.split()[0]})",
+        "shim": shutil.which("agentmsg"),
+        "project": guess_project(),
+        "warnings": [],
+    }
+    if source == "legacy":
+        info["warnings"].append("沿用 legacy 项目库，建议迁入 ~/.agentmsg/mail.db")
+    if not info["shim"]:
+        info["warnings"].append("PATH 上没有 agentmsg shim，取信通知将用 python+脚本绝对路径形态")
+    if p.is_file():
+        info["size_bytes"] = p.stat().st_size
+        conn = sqlite3.connect(str(p), timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            info["journal"] = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            ag = conn.execute("SELECT transport, COUNT(*) n FROM agents GROUP BY transport").fetchall()
+            names = [r["name"] for r in conn.execute("SELECT name FROM agents ORDER BY name")]
+            info["agents"] = {
+                "total": sum(r["n"] for r in ag),
+                "by_transport": {r["transport"]: r["n"] for r in ag},
+                "names": names,
+            }
+            q = conn.execute("SELECT status, COUNT(*) n FROM messages GROUP BY status").fetchall()
+            info["queue"] = {r["status"]: r["n"] for r in q}
+            locks = sorted(x.name for x in p.parent.glob("watch-*.lock"))
+            if (p.parent / "relay.lock").exists():
+                locks.append("relay.lock")
+            info["locks"] = locks
+            att = p.parent / "attachments"
+            info["attachments"] = sum(1 for x in att.iterdir() if x.is_file()) if att.is_dir() else 0
+        finally:
+            conn.close()
+    else:
+        info["warnings"].append("账本不存在，将在第一条命令时创建")
+    if a.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return
+    print(f"db: {info['db']} (source: {source}" + (f", {info['size_bytes']} bytes)" if info["exists"] else ", 不存在)"))
+    print(f"script: {info['script']}")
+    print(f"python: {info['python']}")
+    print(f"shim: {info['shim'] or '（无）'}")
+    print(f"project: {info['project']}")
+    if info["exists"]:
+        print(f"journal: {info['journal']}")
+        ag = info["agents"]
+        byt = " ".join(f"{k}={v}" for k, v in sorted(ag["by_transport"].items()))
+        print(f"agents: total={ag['total']} {byt}" + (f" — {', '.join(ag['names'])}" if ag["names"] else ""))
+        order = ("pending", "claimed", "delivered", "read", "done", "expired")
+        q = info["queue"]
+        print("queue: " + " ".join(f"{k}={q.get(k, 0)}" for k in order))
+        print(f"locks: {', '.join(info['locks']) or '（无）'}")
+        print(f"attachments: {info['attachments']} files")
+    for w in info["warnings"]:
+        print(f"warning: {w}", file=sys.stderr)
+
+
 def cmd_init(a):
     connect(a)
-    print(f"ok: {db_path(a)}（WAL 已启用，.agent-mail/ 记得加 .gitignore）")
+    p = db_path(a)
+    hint = "，.agent-mail/ 记得加 .gitignore" if ".agent-mail" in p.parts else ""
+    print(f"ok: {p}（WAL 已启用{hint}）")
 
 
 def cmd_register(a):
@@ -582,7 +700,7 @@ def cmd_selfcheck(a):
 
 def build():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--db", default=str(Path.cwd() / ".agent-mail" / "mail.db"))
+    p.add_argument("--db", default=None, help="账本路径；缺省走定位器：--db > AGENTMSG_DB > legacy .agent-mail > ~/.agentmsg")
     s = p.add_subparsers(dest="cmd", required=True)
     s.add_parser("init").set_defaults(fn=cmd_init)
     q = s.add_parser("agents"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_agents)
@@ -605,6 +723,7 @@ def build():
     q = s.add_parser("log"); q.add_argument("agent", nargs="?"); q.add_argument("--days", type=int, default=30); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_log)
     s.add_parser("selfcheck").set_defaults(fn=cmd_selfcheck)
     s.add_parser("sweep").set_defaults(fn=cmd_sweep)
+    q = s.add_parser("doctor"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_doctor)
     t = s.add_parser("task"); tt = t.add_subparsers(dest="tcmd", required=True)
     q = tt.add_parser("new"); q.add_argument("title"); q.add_argument("--assign"); q.set_defaults(fn=cmd_task_new)
     q = tt.add_parser("list"); q.add_argument("--state"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_task_list)
