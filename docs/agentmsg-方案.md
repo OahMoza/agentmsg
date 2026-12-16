@@ -124,7 +124,7 @@ agents [--json]                             # 路由表：名字→pane，含 st
 
 send FROM TO [BODY] [--kind note] [--thread T] [--subject S] [--file F]
                                             # BODY 省略时读 stdin；发件人与收件人均须已注册或 human
-inbox AGENT [--all] [--json]                # 收件箱（默认只看 pending）
+inbox AGENT [--all] [--json]                # 收件箱（默认看未消费 pending+claimed+delivered）
 read ID [--json]                            # 全文 + 标记 read
 reply ID BODY                               # 自动继承 thread，回给原发送者
 done ID --by AGENT                          # 标记完成；AGENT 必须是该消息的收件人

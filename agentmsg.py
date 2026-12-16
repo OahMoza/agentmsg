@@ -841,7 +841,9 @@ def cmd_inbox(a):
     conn = connect(a)
     proj = current_project(a)
     agent = resolve_name(conn, a.agent, proj)
-    st = "" if a.all else " AND status='pending'"
+    # 默认视图 = 未消费（pending+claimed+delivered）：relay 几秒就把 pending 翻成 delivered，
+    # 只查 pending 会让 inbox 在投递后立刻空白——验链假阴性。read/done/expired 归 --all。
+    st = "" if a.all else " AND status IN ('pending','claimed','delivered')"
     cond, params = f"recipient=?{st}", [agent]
     if getattr(a, "project", None) or os.environ.get("AGENTMSG_PROJECT"):
         cond += " AND sender_project=?"  # legacy 裸名 sender 无 project：过滤模式下本就不属于任何项目

@@ -119,6 +119,28 @@ class TestNormalFlow(Base):
         self.call("done", 2, "--by", "dev")
         self.assertEqual(self.sql("SELECT status FROM messages WHERE id=2")[0]["status"], "done")
 
+    def test_inbox_default_includes_delivered(self):
+        """relay 几秒就把 pending 变 delivered——inbox 默认只查 pending 会假阴性（验链断）。
+        默认应含 pending+claimed+delivered；read/done 仍归 --all。"""
+        self.call("init")
+        self.reg("dev")
+        self.reg("tester", block=111)
+        self.send("dev", "tester", "待投递")
+        fake = FakeTern()
+        conn = am.connect(self.ns("inbox", "tester", "--all"), register=False)
+        with mock.patch.object(am.subprocess, "run", fake):
+            am.deliver_one(conn, "tester")
+        conn.close()
+        self.assertEqual(self.sql("SELECT status FROM messages WHERE id=1")[0]["status"], "delivered")
+        o, _ = self.call("inbox", "tester")  # 不带 --all：delivered 必须仍可见
+        self.assertIn("delivered", o)
+        self.assertIn("id=1", o)
+        self.call("read", 1)  # 翻 read 后默认视图不再收留
+        o, _ = self.call("inbox", "tester")
+        self.assertNotIn("id=1", o)
+        o, _ = self.call("inbox", "tester", "--all")  # --all 仍在
+        self.assertIn("id=1", o)
+
     def test_unknown_recipient_rejected(self):
         self.call("init")
         self.reg("dev")
