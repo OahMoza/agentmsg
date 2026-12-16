@@ -1,0 +1,88 @@
+# CONTEXT — agentmsg 术语表
+
+> 本文件定义项目术语；写文档、issue、测试名时用这里的词，不造同义词。
+> 接口契约见 [`docs/deliver-adapter-spec.md`](docs/deliver-adapter-spec.md)，协议设计见 [`docs/agentmsg-方案.md`](docs/agentmsg-方案.md)。
+
+## 核心对象
+
+| 术语 | 定义 | 落点 |
+|---|---|---|
+| transport | 把固定通知物理投进收件 agent 所在位置的通道。**只做两件事：查目标状态 + 提交通知**；账本、状态机、认领/租约/fencing/回退、`notify_text()` 全归 `agentmsg.py` | `agents.transport` |
+| binding | 收件人与某 transport 目标句柄的绑定。`--block` 与 `--hc-target` 互斥；重注册即换绑并重置 `state=idle` | `register` |
+| watcher | 周期调用 `deliver_one()` 认领并投递的进程；不持有任务真相 | `watch` |
+| notify_text | 固定两行通知：只含 msg ID 与取信指引，不含正文/主题/发件人 | `agentmsg.py` |
+| fail-closed | 状态未知、坏 JSON、超时或不可达 → 不投递，保持 `pending` | 各适配器 |
+| unbound | 收件人没有当前 transport 的有效绑定；不认领消息、不投递 | `deliver_one()` |
+
+## 定位（范围约定）
+
+| 术语 | 定义 |
+|---|---|
+| agentmsg | 本地 agent 通信层：在本机范围内，为各 coding agent 提供信箱、线程、任务和终端投递。不做跨机协作，不接入人机看板 |
+| 本机范围 | 一台电脑上的所有 agent；跨机器通信不在范围内 |
+| 中继内容 | 消息、任务、agent 状态三类：消息即信件与回复；任务即派发、认领、完成；agent 状态即在线、空闲、忙碌与所属项目 |
+| 任务管理 | 只包含任务的认领、完成与卡点（阻塞、等待审批、解除）；不包含任务之间的依赖关系 |
+| agentmsg-dsh-mail | 另一个独立项目，有独立账本；与 agentmsg 不互通，仅共享设计思路 |
+
+## 账本与项目
+
+| 术语 | 定义 |
+|---|---|
+| 账本 | 本机唯一的消息与任务记录；所有项目的 agent 共用同一份，不再按项目分库 |
+| agentmsg 主目录 | 账本所在的用户目录（`~/.agentmsg`），账本、附件、锁文件都放在这里，不再放进各项目仓库 |
+| 项目 | agent 所属的一个仓库；用 Git 根目录名作为项目名 |
+| 当前项目 | 从 agent 当前工作目录向上找到的最近 Git 根目录；找不到 Git 时取当前目录名 |
+| 项目名 | Git 根目录的目录名；子目录路径不进项目名。仓库同名时可显式指定别的名字 |
+| 附件 | 随消息发送的文件；存放在 agentmsg 主目录下，按消息编号命名，账本里只记相对路径 |
+
+## 地址与身份
+
+| 术语 | 定义 |
+|---|---|
+| 地址 | 一个 agent 在账本里的唯一标识，写作 `项目名/角色名`。地址注册后不可更改 |
+| 角色名 | 地址中项目名之后的部分，由注册者指定，例如 `dev-1`、`qa`；同一项目内不可重名 |
+| 身份声明 | 调用方在每条命令上声明“我是哪个地址”。这是声明而非验证，前提是本机 agent 之间互信 |
+| 当前 agent | 由身份声明确定的地址；发信、回信、读信、处理任务都以它为准 |
+| 人 | 地址为 `human` 的特殊收件人；不需要注册，可以读取账本里的所有信件 |
+| 重注册 | 对已存在的地址再次注册。给了新的投递目标就替换，没给就保留原有投递目标；地址本身不变 |
+
+## 投递与运行
+
+| 术语 | 定义 |
+|---|---|
+| 投递进程 | 本机唯一常驻的进程，负责把所有待投递的消息按收件人的投递通道送进终端；一个收件人的消息按先后顺序逐封投递 |
+| 启动器 | 安装到系统可执行目录的一个小入口（`agentmsg`），任何目录下都能调用，由它找到 agentmsg 主目录里的程序 |
+| 取信提示 | 投进终端的通知文本，写明消息编号和一条完整的取信命令；取信命令自带收件人地址，不依赖终端当时所在的目录 |
+| 状态上报 | agent 主动声明自己当前的状态（空闲、忙碌、完成、受阻）。投递通道能读到真实状态时由投递进程顺带刷新；长时间未更新视为离线 |
+
+## 投递通道
+
+| 术语 | 定义 |
+|---|---|
+| `tern`（默认） | 终端 transport，`--block <int>` / `tern_block_id`，目标 Tern pane。无结构化状态：`tern wait --until idle=1500` 静默门 + `pane_unsafe()` 审批文案启发式；提交为 `tern send paste` 再 `keys enter`。内置在 `deliver_one()`，skill：`skills/tern/SKILL.md` |
+| `hc` | herdr-core（Herdr app 的终端运行时）transport，`--hc-target <t7\|name\|machine/t7>` / `hc_target`。`hc get --json` 读 OSC 7501 `status`，仅 `idle`/`done` 可投；`hc send` 原子 paste+Enter，`blocked` 自拒（绝不 `--force`）；无环境变量门。适配器 `agentmsg_hc.py`，skill：`skills/herdr-app/SKILL.md` |
+| `dsh` | DeepSeek Harness 会话 transport，插件在兄弟仓库 `agentmsg-dsh-mail`；与 `tern`/`hc` 共用同一账本，本仓库改 schema 不得破坏 `transport='dsh'` 行 |
+| `herdr`（已移除） | 旧 Herdr 0.9.x CLI transport（`--herdr-target` / `agentmsg_herdr.py` / `skills/herdr/`，需 `HERDR_ENV=1`）已删除，由 `hc` 取代。旧库 `transport='herdr'` 行按 `unbound` 处理，重注册归一为未绑定的 `tern` |
+
+`tern` 与 `hc` 是同一适配器契约的两个实现（角色相同：终端投递）；差别在状态来源（启发式 vs 程序自报 OSC 7501）和提交原语（两步 vs 原子）。两套状态词表别混：信箱 `agents.state` 为 `idle/working/blocked/done/offline`；hc 的 OSC 7501 `status` 为 `idle/working/done/blocked/error`（仅作投递门）。
+
+## 消息状态
+
+| 术语 | 定义 |
+|---|---|
+| `pending` | 已入库，等待 watcher 投递 |
+| `claimed` | 被 watcher 原子认领，带 2 分钟租约与 `claim_token`；投递失败/跳过回退 `pending` |
+| `delivered` | 投递工具接受了输入；**不等于已读，也不等于已执行** |
+| `read` | 收件方显式 `read` 过；不等于完成 |
+| `done` | 收件人声明处理完（`done --by` 只能由收件人）；不等于验收通过 |
+
+## 任务状态
+
+| 术语 | 定义 |
+|---|---|
+| 待认领 | 任务已创建，尚无 agent 接手 |
+| 已认领 | 某个 agent 接手了任务；接手带有租约，租约到期未续则回到待认领 |
+| 卡点 | 任务被阻塞、等待人工审批或答复的状态；解除后回到已认领或待认领 |
+| 已完成 | 认领者声明任务处理完毕；不代表验收通过 |
+
+新增 transport：按 `docs/deliver-adapter-spec.md` §7 的清单落地，并同步更新本表。
