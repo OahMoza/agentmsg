@@ -304,5 +304,21 @@ class TestDoctor(Base):
         self.assertEqual(data["agents"]["total"], 1)
 
 
+class TestDbPermissions(Base):
+    """新建账本默认 0600（信箱内容按私密处理）；存量库不动——不 chmod 用户的文件。"""
+
+    def test_new_db_created_0600(self):
+        self.call("init")
+        mode = self.home_db().stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600, oct(mode))
+
+    def test_existing_db_permissions_untouched(self):
+        self.call("init")
+        os.chmod(self.home_db(), 0o644)  # 用户自己放宽过 / 存量库
+        self.call("register", "dev")     # 再次连接不得动权限
+        mode = self.home_db().stat().st_mode & 0o777
+        self.assertEqual(mode, 0o644, oct(mode))
+
+
 if __name__ == "__main__":
     unittest.main()

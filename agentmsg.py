@@ -122,6 +122,7 @@ def connect(args, register=True):
     """打开数据库连接。register=False 用于测试自管生命周期的连接，不进统一关闭登记。"""
     p = db_path(args)
     p.parent.mkdir(parents=True, exist_ok=True)
+    fresh = not p.is_file()  # 新建库才 chmod 0600；存量库是用户的文件，永远不动权限
     conn = sqlite3.connect(p, timeout=10)
     conn.row_factory = sqlite3.Row
     # WAL 坑位对策（zylos 文章）：busy_timeout 必设；短连接天然避免 checkpoint 饥饿
@@ -154,6 +155,11 @@ def connect(args, register=True):
     if "recipient_project" not in mcols:
         conn.execute("ALTER TABLE messages ADD COLUMN recipient_project TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_rproject ON messages(recipient_project, recipient, status, id)")
+    if fresh:
+        try:
+            os.chmod(p, 0o600)  # 信箱内容按私密处理（Windows 上 os.chmod 仅读/写位有效，近似 no-op，无害）
+        except OSError:
+            pass
     prune(conn, p)  # 懒清理，不设 cron
     recover_claims(conn)  # 崩溃滞留的认领过期回收（任何命令顺手做）
     if register:
