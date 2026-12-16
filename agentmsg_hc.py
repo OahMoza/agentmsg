@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""agentmsg 的 herdr-core（hc）薄投递适配器（新版 Herdr app 的终端运行时）。
+"""agentmsg 的 herdr-core（hc）薄投递适配器（Herdr app 的终端运行时）。
 
 所有消息与租约逻辑仍在 agentmsg.py；本文件只解析 Agent 状态并投递固定通知。
-旧 herdr 0.9.x CLI 走 agentmsg_herdr.py，两者互不相干。
 """
 import json
 import os
@@ -33,7 +32,7 @@ def agent_status(payload):
 def submit_notification(target, message):
     """成功仅代表 hc 接受了 paste+Enter，不代表 Agent 已阅读/完成。
 
-    hc 通过 core socket 通信，不依赖 HERDR_ENV=1（那是旧 herdr CLI 的门）。
+    hc 通过 core socket 通信，无环境变量门。
     状态门是 best-effort：hc send 自身在 blocked 时拒绝提交（exit 9），
     作为状态检查与提交之间的 TOCTOU 兜底；绝不使用 --force 绕过权限门。
     """

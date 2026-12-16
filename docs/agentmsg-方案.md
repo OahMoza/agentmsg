@@ -218,7 +218,7 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 
 正文写死命令序列 = 双份真相：协议一改正文就过期，且架空 skill 作为规程唯一权威的地位。实测（2026-10-21）：命令级话术与 skill 引用级话术闭环等效，skill 引用版更短、不随协议漂移。
 
-**寻址与 harness 同样不进话术**："哪个 pane、什么投递通道"的权威是注册表（§3 tag 寻址）——`agentmsg agents` 一行一名：`transport=tern` → `tern_block_id`（paste 物理投递，投递前静默门+安检）；`transport=herdr` → `herdr_target`（agent prompt，仅 `HERDR_ENV=1` 内，fail-closed）；`transport=hc` → `hc_target`（`hc get` 状态门 + `hc send` 固定通知，走 core socket，不依赖 `HERDR_ENV=1`）。`send` 的路由、中继方的物理投递、编排方的 pane 定位全部查表；名字 → pane 的绑定只由编排方注册建立（split 时顺手注册 / 接入现存 pane），禁止 agent 自探测——Windows pid 链不可靠。
+**寻址与 harness 同样不进话术**："哪个 pane、什么投递通道"的权威是注册表（§3 tag 寻址）——`agentmsg agents` 一行一名：`transport=tern` → `tern_block_id`（paste 物理投递，投递前静默门+安检）；`transport=hc` → `hc_target`（`hc get` 状态门 + `hc send` 固定通知，走 core socket，无环境变量门）。`send` 的路由、中继方的物理投递、编排方的 pane 定位全部查表；名字 → pane 的绑定只由编排方注册建立（split 时顺手注册 / 接入现存 pane），禁止 agent 自探测——Windows pid 链不可靠。
 
 **模板（自然语言版，全部真机闭环）：**
 
@@ -303,7 +303,7 @@ pending →(原子认领: claimed+租约2min+claim_token)→ claimed →(capture
 
 - **claimed 中间态**：认领与注入之间崩溃不再滞留——租约 2 分钟（paste 上限 ~30s）内由下一次任何命令懒回收重投（`recover_claims`，connect() 内联）。
 - **claim_token fencing**：只有租约仍归属本 token 才能落 delivered/回退；被回收重认领后，旧持有者的 finalize 是 no-op（防复活消息被二次标记）。
-- **语义边界（不宣称 exactly-once）**：pending=入库；delivered=**投递工具接受了输入**（Tern paste / Herdr prompt / hc send）；read=agent 取信；done=任务处理完成。paste 成功→标记 delivered 之间的崩溃仍可能造成重投（at-least-once），去重靠消息 id 在 agent 侧幂等——已知残余风险，见 11.4。
+- **语义边界（不宣称 exactly-once）**：pending=入库；delivered=**投递工具接受了输入**（Tern paste / hc send）；read=agent 取信；done=任务处理完成。paste 成功→标记 delivered 之间的崩溃仍可能造成重投（at-least-once），去重靠消息 id 在 agent 侧幂等——已知残余风险，见 11.4。
 
 ### 10.2 Tern 输入安全（watcher 投递协议）
 

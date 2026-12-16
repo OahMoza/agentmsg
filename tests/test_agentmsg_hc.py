@@ -85,7 +85,7 @@ class TestHcTransport(unittest.TestCase):
         return c, mid
 
     def deliver(self, c, name, cli, env=None):
-        """默认把 HERDR_ENV 置空：证明新 transport 不走旧 herdr CLI 的环境门。"""
+        """默认把 HERDR_ENV 置空：证明 hc transport 不依赖环境变量门。"""
         with mock.patch.object(ah.subprocess, "run", cli), mock.patch.dict(
                 os.environ, {"HERDR_ENV": ""} if env is None else env):
             return am.deliver_one(c, name)
@@ -104,12 +104,11 @@ class TestHcTransport(unittest.TestCase):
                 self.assertIsNone(ah.agent_status(payload))
 
     def test_register_and_switch(self):
-        # hc → tern → herdr → hc，每次重注册都只留一种绑定
+        # hc → tern → hc，每次重注册都只留一种绑定
         cases = [
-            (["--hc-target", "t7"], ("hc", None, None, "t7")),
-            (["--block", 111], ("tern", 111, None, None)),
-            (["--herdr-target", "tester"], ("herdr", None, "tester", None)),
-            (["--hc-target", "vps/t9"], ("hc", None, None, "vps/t9")),
+            (["--hc-target", "t7"], ("hc", None, "t7")),
+            (["--block", 111], ("tern", 111, None)),
+            (["--hc-target", "vps/t9"], ("hc", None, "vps/t9")),
         ]
         for argv, expected in cases:
             with self.subTest(argv=argv):
@@ -117,19 +116,41 @@ class TestHcTransport(unittest.TestCase):
                 c = self.conn()
                 try:
                     r = c.execute(
-                        "SELECT transport,tern_block_id,herdr_target,hc_target "
+                        "SELECT transport,tern_block_id,hc_target "
                         "FROM agents WHERE name='tester'").fetchone()
                     self.assertEqual(
-                        (r["transport"], r["tern_block_id"], r["herdr_target"], r["hc_target"]),
-                        expected)
+                        (r["transport"], r["tern_block_id"], r["hc_target"]), expected)
                 finally:
                     c.close()
 
     def test_register_rejects_multiple_targets(self):
         with self.assertRaises(SystemExit):
             self.call("register", "tester", "--hc-target", "t7", "--block", 111)
-        with self.assertRaises(SystemExit):
-            self.call("register", "tester", "--hc-target", "t7", "--herdr-target", "x")
+
+    def test_removed_herdr_binding_is_unbound_and_resettable(self):
+        c = self.conn()
+        c.execute(
+            "INSERT INTO agents(name,kind,tern_block_id,hc_target,transport,state) "
+            "VALUES('tester','omp',NULL,NULL,'herdr','idle')")
+        c.commit()
+        self.call("register", "dev", "--kind", "test")
+        self.call("send", "dev", "tester", "hello")
+        cli = MockHc()
+        try:
+            with mock.patch.object(ah.subprocess, "run", cli):
+                self.assertEqual(am.deliver_one(c, "tester"), "unbound")
+            self.assertEqual(cli.calls, [])
+        finally:
+            c.close()
+        # 重注册（不带 target）把遗留的 herdr transport 归一为未绑定的 tern
+        self.call("register", "tester", "--kind", "omp")
+        c = self.conn()
+        try:
+            r = c.execute(
+                "SELECT transport,tern_block_id,hc_target FROM agents WHERE name='tester'").fetchone()
+            self.assertEqual((r["transport"], r["tern_block_id"], r["hc_target"]), ("tern", None, None))
+        finally:
+            c.close()
 
     def test_idle_and_done_deliver(self):
         for status, name in (("idle", "idle-agent"), ("done", "done-agent")):
@@ -205,7 +226,7 @@ class TestHcTransport(unittest.TestCase):
             c.close()
 
     def test_no_herdr_env_gate(self):
-        """hc 走 core socket，不需要旧 herdr CLI 的 HERDR_ENV=1。"""
+        """hc 走 core socket，不依赖 HERDR_ENV。"""
         c, mid = self.prepare()
         cli = MockHc()
         try:

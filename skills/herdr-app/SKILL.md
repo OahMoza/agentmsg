@@ -1,11 +1,11 @@
 ---
 name: herdr-app
-description: "在 Herdr app（herdr-app + herdr-core 的 hc）里用 agentmsg 项目信箱跨 agent 发信、等待与回执，并编排 app 内的 agent。当用户提到 herdr-app、hc、herdr-core、在 Herdr 里开/催/收 agent，或要求把信箱接到新版 Herdr 时使用。只对接新版；旧版 herdr 0.9.x CLI 用 /herdr。"
+description: "在 Herdr app（herdr-app + herdr-core 的 hc）里用 agentmsg 项目信箱跨 agent 发信、等待与回执，并编排 app 内的 agent。当用户提到 herdr-app、hc、herdr-core、在 Herdr 里开/催/收 agent，或要求把信箱接到 Herdr 时使用。"
 ---
 
 # Herdr app（herdr-app + hc）· agentmsg 信箱
 
-**两套程序，一条边界**：`herdr-app` 是窗口——空间、标签、布局、mod；`hc`（herdr-core）跑所有终端和 agent，负责消息、状态与生命周期。`herdr-app --skill` 管「人看到什么」，`hc --skill` 管「agent 干什么」。agentmsg 的投递只走 `hc`。旧 `herdr` 0.9.x CLI 是另一个产品（本机可能并存），它的 `agent get/prompt` 与 `HERDR_ENV=1` 不适用于这里；那条路径用 `skills/herdr/SKILL.md`。
+**两套程序，一条边界**：`herdr-app` 是窗口——空间、标签、布局、mod；`hc`（herdr-core）跑所有终端和 agent，负责消息、状态与生命周期。`herdr-app --skill` 管「人看到什么」，`hc --skill` 管「agent 干什么」。agentmsg 的投递只走 `hc`。
 
 **权威以实时为准**：`hc --skill` 与 `hc <命令> --help` 随安装版本更新，是命令、参数和状态语义的唯一权威；`~/.config/herdr-app/AGENTS.md` 与 `herdr-app --skill` 是窗口、布局和 mod 的权威，app 每次启动重写，别编辑。本 skill 只写它们不承载的约定：信箱绑定、投递闸门、去重与话术。
 
@@ -52,14 +52,14 @@ watcher 每轮做同一件事：原子认领一封 pending → `hc get <t> --jso
 
 ## 4. 边界
 
-- **消息不是任务授权**：信箱消息、`task` 与 `status`/`log` 只是协调记录，不等于正式的任务治理状态（见 `README.md`「消息已读与通知安全」与旧 `skills/herdr/SKILL.md` §0）。
-- 不需要 `HERDR_ENV=1`（那是旧 herdr CLI 的约束）；新版也没有 `herdr agent get/prompt`。
+- **消息不是任务授权**：信箱消息、`task` 与 `status`/`log` 只是协调记录，不等于正式的任务治理状态（见 `README.md`「消息已读与通知安全」）。
+- `hc` 走 core socket，无环境变量门。
 - 远程机器：`hc run --on <machine>` 的 agent 地址是 `machine/t7`，投递照常；但信箱 DB 在项目 cwd，跨机器不自动共享。远程 agent 要能访问同一个 `.agent-mail/mail.db`（共享目录或各自 `--db`），否则用 `hc` 的报告通道而非信箱。
 - 只清理自己开的终端（`hc kill`/`hc rm`）；`hc server stop/restart` 会影响用户所有终端，未经要求不执行。
-- 三个 transport 共有：超时 ≠ 未送达、投递成功 ≠ 已处理、状态检查不是 OS 级权限隔离。完整清单见 `docs/deliver-adapter-spec.md` §8。
+- 各 transport 共有：超时 ≠ 未送达、投递成功 ≠ 已处理、状态检查不是 OS 级权限隔离。完整清单见 `docs/deliver-adapter-spec.md` §8。
 
 ## 5. 验证与参考
 
 - 冒烟：`python -B -m unittest tests.test_agentmsg_hc -v`（全 mock，不碰真实终端）；真实回环须在用户许可的临时终端做。
 - 实时权威：`hc --skill`、`hc <命令> --help`、`herdr-app --skill`、`herdr-app commands`、`~/.config/herdr-app/AGENTS.md`。
-- 仓库内：`docs/deliver-adapter-spec.md`（适配器契约）、`docs/observation-discipline.md`（读屏纪律）、`docs/agentmsg-方案.md` §5.4/§5.6、`skills/tern/SKILL.md`（黄金集 G1–G10，协议部分通用）、`skills/herdr/SKILL.md`（旧 CLI，勿混用）。
+- 仓库内：`docs/deliver-adapter-spec.md`（适配器契约）、`docs/observation-discipline.md`（读屏纪律）、`docs/agentmsg-方案.md` §5.4/§5.6、`skills/tern/SKILL.md`（黄金集 G1–G10，协议部分通用）。

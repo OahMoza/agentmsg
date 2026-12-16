@@ -145,7 +145,7 @@ class TestNormalFlow(Base):
 
 
 class TestReadAndNotification(Base):
-    """Herdr/Tern 共用消息语义：真实已读状态 + 终端通知不含用户文本。"""
+    """Tern/hc 共用消息语义：真实已读状态 + 终端通知不含用户文本。"""
 
     def test_delivered_can_transition_to_read(self):
         self.call("init")

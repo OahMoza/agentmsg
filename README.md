@@ -36,7 +36,7 @@ python agentmsg.py watch tester --once   # 投完当前 pending 即退出，适�
 | `task new/list/set` | 轻量任务板 |
 | `status` / `log` | 状态上报与查询（status_log 只留近 30 天） |
 | `sweep` | 清理过期附件/租约 |
-| `watch <me>` | 常驻投递循环（Tern / 旧 Herdr / hc 三通道，失败自动回退 pending） |
+| `watch <me>` | 常驻投递循环（Tern / hc 两条通道，失败自动回退 pending） |
 
 ## 投递流程（时序图）
 
@@ -98,7 +98,7 @@ python -B -m unittest -v                      # 全部套件（discover: tests/�
 python -B -m unittest tests.test_agentmsg -v  # 只跑可靠性回归
 ```
 
-`tests/` 下四个套件全部 mock、不碰真实 pane，从仓库根目录执行。主套件覆盖并发领取、崩溃恢复、重复投递防护、旧库迁移等。
+`tests/` 下三个套件全部 mock、不碰真实 pane，从仓库根目录执行。主套件覆盖并发领取、崩溃恢复、重复投递防护、旧库迁移等。
 
 tern skill 的 tab 落点用例（stub tern，不碰真实 pane）：`python -B -m unittest tests.test_tern_new_tab -v`
 
@@ -111,15 +111,17 @@ npx skills add OahMoza/agentmsg        # 交互式选择 agent
 npx skills add OahMoza/agentmsg -g -y  # 装到用户级，免确认
 ```
 
-前置条件：`tern` skill 需本机装有 Tern 且窗口在运行；`herdr-app` skill 需本机装有 `hc`（herdr-core）且 core 可达；旧 `herdr` skill 面向 0.9.x CLI。`agentmsg.py` 本身是零依赖单文件，直接 clone 或复制即可用。
+前置条件：`tern` skill 需本机装有 Tern 且窗口在运行；`herdr-app` skill 需本机装有 `hc`（herdr-core）且 core 可达。`agentmsg.py` 本身是零依赖单文件，直接 clone 或复制即可用。
 
 ## 设计文档
 
-见 [docs/agentmsg-方案.md](docs/agentmsg-方案.md)。
+- [CONTEXT.md](CONTEXT.md)：术语表（transport、绑定、消息状态等）
+- [docs/deliver-adapter-spec.md](docs/deliver-adapter-spec.md)：投递适配器接口规范
+- [docs/agentmsg-方案.md](docs/agentmsg-方案.md)：协议设计总览
 
-## Herdr app 适配（新版：herdr-app + hc）
+## Herdr app 适配（herdr-app + hc）
 
-`skills/herdr-app/SKILL.md` 对接 **Herdr app**（窗口 `herdr-app` + 终端运行时 `hc` / herdr-core），transport 在 `agentmsg_hc.py`。它与下面的旧 `herdr` 0.9.x CLI 是两套程序：`hc --skill` 是新版命令与状态的权威，`herdr-app --skill` 只管窗口布局。消息 DB / Claim / Thread / Wait 仍由 `agentmsg.py` 统一维护。
+`skills/herdr-app/SKILL.md` 对接 **Herdr app**（窗口 `herdr-app` + 终端运行时 `hc` / herdr-core），transport 在 `agentmsg_hc.py`。`hc --skill` 是命令与状态的权威，`herdr-app --skill` 只管窗口布局。消息 DB / Claim / Thread / Wait 仍由 `agentmsg.py` 统一维护。完整定义与清单见 [CONTEXT.md](CONTEXT.md)。
 
 ```bash
 hc --version && hc ls --json                 # 真实终端地址只从这里读
@@ -131,40 +133,26 @@ python agentmsg.py watch dev-1 --once
 python agentmsg.py inbox controller --all
 ```
 
-watcher 用 `hc get <t> --json` 读 OSC 7501 状态门（仅 `idle`/`done` 可投），用 `hc send <t> <固定通知>` 原子提交文本+回车；通知只含消息 ID 与取信指引，正文由收件方 `agentmsg read <id>` 自取。`blocked` 时 `hc send` 自行拒绝，适配器绝不使用 `--force`。`hc` 走 core socket，不需要 `HERDR_ENV=1`。
+watcher 用 `hc get <t> --json` 读 OSC 7501 状态门（仅 `idle`/`done` 可投），用 `hc send <t> <固定通知>` 原子提交文本+回车；通知只含消息 ID 与取信指引，正文由收件方 `agentmsg read <id>` 自取。`blocked` 时 `hc send` 自行拒绝，适配器绝不使用 `--force`。`hc` 走 core socket，无环境变量门。
 
 `delivered` 仍只代表输入被接受；执行与回执按消息 ID 走 `reply` / `wait`。远程机器（`machine/t7`）地址可照常投递，但 `.agent-mail/mail.db` 按项目 cwd 隔离，跨机器需共享目录或显式 `--db`。
 
 单测：`python -B -m unittest tests.test_agentmsg_hc -v`（全 mock，不接触真实终端）。
 
-## 旧版 Herdr CLI 适配（0.9.4–0.9.5，可与 Tern 共存）
+## Tern 适配（默认）
 
-`skills/herdr/SKILL.md` 是面向 **Herdr 0.9.4–0.9.5** 的 agentmsg 扩展 Skill；对应的 transport 在 `agentmsg_herdr.py`。消息 DB/Claim/Thread/Wait 仍由 `agentmsg.py` 统一维护，不重建队列。0.9.5 是 [0.9.4 的修复版](https://github.com/herdrdev/herdr/releases/tag/v0.9.5)：Codex 状态改回屏幕识别，命名会话中 Claude Code 提问界面现会被识别为 `blocked`。客户端和服务端版本可能不同。
+`skills/tern/SKILL.md` 对接 Tern pane，transport 为默认的 `tern`：`register <name> --block <tern block id>` 绑定；watcher 用 `tern wait <id> --until idle=1500` 做输出静默门，再经 `pane_unsafe` 审批文案检查，最后 `tern send paste` + `keys enter` 投递固定通知。失败或疑似忙自动回退 pending。
 
-在 **Herdr 托管的 Agent Pane**（`HERDR_ENV=1`）内操作：
-
-```bash
-herdr agent list
-python agentmsg.py init
-python agentmsg.py register controller --kind agent
-python agentmsg.py register tester --kind omp --herdr-target tester
-python agentmsg.py send controller tester "请检查并回复"
-python agentmsg.py watch tester --once
-python agentmsg.py inbox controller --all
-```
-
-Herdr 路径只向 `idle/done` Agent 投递固定消息通知（`herdr agent get` + `herdr agent prompt`）；`working/blocked/unknown` 不投递。Herdr 成功返回意味着输入已被提交，**不是 Agent 已读取/完成**。可由 Agent `agentmsg read <id>` 后 `agentmsg reply <id> ...`，用 `wait` 按消息 ID/thread 栅栏收回执。未做真实 Herdr/Windows 端到端验证前，请先按 Skill 说明运行隔离冒烟测试。
-
-Herdr 的 `idle/done` 是识别结果，不能保证识别所有审批界面、Agent 在前台或后台任务已完成。Tern 的输出静默和 `working=false` 同样不能证明空闲或安全；具体完成结果应以信箱回执为准。
+Tern 的输出静默和 `working=false` 不能证明空闲或安全；具体完成结果应以信箱回执为准。
 
 Tern 忙碌信号来自 `tern inspect --json`（隔离实验，2026-10-30）：客户端 `0.9.8 (f21d9a3)`，受测 omp `18.14.0`；daemon 版本未取得。omp 任务期间观察到 `working=true`，回答后为 `false`；PowerShell 执行 30 秒等待任务、完成标记尚未出现（忙而静默）时观察到 `working=false`。尚未覆盖其他 Agent、审批/提问、其他渲染形态及 daemon 一致性；`working` 字段的内部来源也未查明，0.9.5–0.9.8 的逐版发布记录未取得。按当前证据，watcher 不把 `working` 接入投递判断。
 
-旧 `register --block <int>` 和 Tern watcher 默认行为保持兼容；用 `--herdr-target <agent-name-or-pane-id>` 给同一收件人切换至旧 Herdr，用 `--hc-target <t7|name|machine/t7>` 切换至新版 hc，随时再用 `--block` 切回 Tern。三种绑定互斥，重注册即换绑。
+`--block <int>` 与 `--hc-target <t7|name|machine/t7>` 互斥，重注册即换绑。旧版 `herdr` 0.9.x CLI transport（`--herdr-target` / `agentmsg_herdr.py` / `skills/herdr/`）已移除；旧库中 `transport='herdr'` 的行按未绑定处理，重注册时归一为未绑定的 `tern`。
 
 ## 消息已读与通知安全（2026-10-20）
 
 - `read` 会将 `pending` 或 `delivered` 更新为 `read`，保留首次 `read_at`；`claimed` 仍受 watcher 认领保护。
-- Tern、旧 Herdr 与 hc 三条通道共用的终端通知现在**只含可信消息 ID 与固定取信指引**，不再插入消息正文、主题、发件人或内容预览。
+- Tern 与 hc 两条通道共用的终端通知现在**只含可信消息 ID 与固定取信指引**，不再插入消息正文、主题、发件人或内容预览。
 - `delivered` 只代表投递动作被终端接受，不代表已读；`read` 不代表任务完成，`done` 不代表 ANWG 的 WorkUnit.ACCEPTED。
-- 旧 Herdr `agent get` 与 hc `hc get --json` 返回 JSON 无效或状态未知时都 fail-closed。若提交超时仍可能已投递，收件方必须以消息 ID 去重，不能重复执行正式任务。
+- hc `hc get --json` 返回 JSON 无效或状态未知时 fail-closed。若提交超时仍可能已投递，收件方必须以消息 ID 去重，不能重复执行正式任务。
 - 如 Agent 当前工作目录不是仓库根目录，须确保可以执行 `python agentmsg.py read <id>`，且各 Agent 使用相同的 `.agent-mail/mail.db`；后续可增加显式脚本路径与 DB 路径传递。

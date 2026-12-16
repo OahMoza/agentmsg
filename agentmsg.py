@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS agents(
   name TEXT UNIQUE NOT NULL,
   kind TEXT,
   tern_block_id INTEGER,
-  herdr_target TEXT,
   hc_target TEXT,
   transport TEXT NOT NULL DEFAULT 'tern',
   state TEXT,
@@ -101,8 +100,6 @@ def connect(args, register=True):
         conn.execute("ALTER TABLE agents ADD COLUMN state TEXT")
     if "state_updated_at" not in cols:
         conn.execute("ALTER TABLE agents ADD COLUMN state_updated_at TEXT")
-    if "herdr_target" not in cols:
-        conn.execute("ALTER TABLE agents ADD COLUMN herdr_target TEXT")
     if "hc_target" not in cols:
         conn.execute("ALTER TABLE agents ADD COLUMN hc_target TEXT")
     if "transport" not in cols:
@@ -205,10 +202,10 @@ def cmd_wait(a):
 def cmd_agents(a):
     conn = connect(a)
     rows = conn.execute(
-        "SELECT name,kind,transport,tern_block_id,herdr_target,hc_target,state,state_updated_at,"
+        "SELECT name,kind,transport,tern_block_id,hc_target,state,state_updated_at,"
         "(state_updated_at < datetime('now',?)) AS stale "
         "FROM agents ORDER BY name", (f"-{STALE_MINUTES} minutes",)).fetchall()
-    out(rows, ("name", "kind", "transport", "tern_block_id", "herdr_target", "hc_target", "state", "state_updated_at", "stale"), a.json)
+    out(rows, ("name", "kind", "transport", "tern_block_id", "hc_target", "state", "state_updated_at", "stale"), a.json)
 
 def cmd_sweep(a):
     conn = connect(a)
@@ -298,12 +295,10 @@ def revert(conn, mid, token):
 def deliver_one(conn, name):
     """投一封。返回 'empty'|'unbound'|'busy'|'skipped'|'failed'|'delivered'。
     每次调用都重读绑定（C：重绑/换 pane 立即生效，旧 watcher 不再打旧 pane）。"""
-    ag = conn.execute("SELECT name,transport,tern_block_id,herdr_target,hc_target FROM agents WHERE name=?", (name,)).fetchone()
-    if ag and ag["transport"] == "herdr":
-        return deliver_one_herdr(conn, name, ag["herdr_target"])
-    elif ag and ag["transport"] == "hc":
+    ag = conn.execute("SELECT name,transport,tern_block_id,hc_target FROM agents WHERE name=?", (name,)).fetchone()
+    if ag and ag["transport"] == "hc":
         return deliver_one_hc(conn, name, ag["hc_target"])
-    if not ag or not ag["tern_block_id"]:
+    if not ag or ag["transport"] != "tern" or not ag["tern_block_id"]:
         return "unbound"
     got = claim_one(conn, name)
     if got is None:
@@ -338,33 +333,6 @@ def deliver_one(conn, name):
         print(f"warn: msg {row['id']} 投递失败已退回队列: {e}", file=sys.stderr)
         return "failed"
 
-
-def deliver_one_herdr(conn, name, target):
-    """Herdr 投递：沿用相同的消息认领、租约、fencing 和回退机制。
-    Herdr agent.prompt 提交输入；delivered 仅意味着 Herdr 接受提交，不代表 Agent 已处理。
-    """
-    if not target:
-        return "unbound"
-    got = claim_one(conn, name)
-    if got is None:
-        return "empty"
-    if got is True:
-        return "busy"
-    row = got
-    try:
-        from agentmsg_herdr import submit_notification
-        if not submit_notification(target, notify_text(row)):
-            revert(conn, row["id"], row["claim_token"])
-            print(f"skip: msg {row['id']} 暂缓——Herdr Agent 非 idle/done，保持 pending", file=sys.stderr)
-            return "skipped"
-        if finalize(conn, row["id"], row["claim_token"]):
-            print(f"delivered: msg {row['id']} → {name} (herdr target={target})")
-            return "delivered"
-        return "busy"
-    except Exception as e:
-        revert(conn, row["id"], row["claim_token"])
-        print(f"warn: msg {row['id']} Herdr 投递失败或结果不明，已退回队列: {e}", file=sys.stderr)
-        return "failed"
 
 def deliver_one_hc(conn, name, target):
     """herdr-core (hc) 投递：沿用相同的消息认领、租约、fencing 和回退机制。
@@ -418,7 +386,7 @@ def cmd_watch(a):
         while True:
             st = deliver_one(conn, a.name)
             if st == "unbound":
-                print(f"warn: {a.name} 未绑定有效 Tern block / Herdr target / hc 终端地址，暂不投递", file=sys.stderr)
+                print(f"warn: {a.name} 未绑定有效 Tern block / hc 终端地址，暂不投递", file=sys.stderr)
             if st == "delivered" or (once and st == "busy"):
                 continue
             if once:
@@ -439,42 +407,41 @@ def cmd_init(a):
 
 def cmd_register(a):
     conn = connect(a)
-    if sum(x is not None for x in (a.block, a.herdr_target, a.hc_target)) > 1:
-        die("不可同时指定 --block (Tern)、--herdr-target (旧 Herdr CLI) 和 --hc-target (herdr-core)")
+    if sum(x is not None for x in (a.block, a.hc_target)) > 1:
+        die("不可同时指定 --block (Tern) 和 --hc-target (herdr-core)")
     old = conn.execute(
-        "SELECT kind,tern_block_id,herdr_target,hc_target,transport,state FROM agents WHERE name=?",
+        "SELECT kind,tern_block_id,hc_target,transport,state FROM agents WHERE name=?",
         (a.name,)).fetchone()
     if a.hc_target is not None:
-        transport, block, herdr_target, hc_target = "hc", None, None, a.hc_target
-    elif a.herdr_target is not None:
-        transport, block, herdr_target, hc_target = "herdr", None, a.herdr_target, None
+        transport, block, hc_target = "hc", None, a.hc_target
     elif a.block is not None:
-        transport, block, herdr_target, hc_target = "tern", a.block, None, None
-    elif old:
-        transport, block, herdr_target, hc_target = (
-            old["transport"], old["tern_block_id"], old["herdr_target"], old["hc_target"])
+        transport, block, hc_target = "tern", a.block, None
+    elif old and old["transport"] == "hc":
+        transport, block, hc_target = "hc", None, old["hc_target"]
+    elif old and old["transport"] == "tern":
+        transport, block, hc_target = "tern", old["tern_block_id"], None
     else:
-        transport, block, herdr_target, hc_target = "tern", None, None, None
+        # 无绑定，或旧库遗留的已移除 transport（herdr）：回到未绑定状态
+        transport, block, hc_target = "tern", None, None
 
     changed = not old or (
-        transport, block, herdr_target, hc_target
-    ) != (old["transport"], old["tern_block_id"], old["herdr_target"], old["hc_target"])
+        transport, block, hc_target
+    ) != (old["transport"], old["tern_block_id"], old["hc_target"])
     state = "idle" if changed else old["state"] or "idle"
     conn.execute("BEGIN IMMEDIATE")
     conn.execute(
-        "INSERT INTO agents(name,kind,tern_block_id,herdr_target,hc_target,transport,state,state_updated_at) "
-        "VALUES(?,?,?,?,?,?,?,datetime('now')) "
+        "INSERT INTO agents(name,kind,tern_block_id,hc_target,transport,state,state_updated_at) "
+        "VALUES(?,?,?,?,?,?,datetime('now')) "
         "ON CONFLICT(name) DO UPDATE SET "
         "kind=COALESCE(excluded.kind,agents.kind),"
         "tern_block_id=excluded.tern_block_id,"
-        "herdr_target=excluded.herdr_target,"
         "hc_target=excluded.hc_target,"
         "transport=excluded.transport,"
         "state=excluded.state,"
         "state_updated_at=datetime('now')",
-        (a.name, a.kind, block, herdr_target, hc_target, transport, state))
+        (a.name, a.kind, block, hc_target, transport, state))
     conn.commit()
-    shown = hc_target if transport == "hc" else (herdr_target if transport == "herdr" else block)
+    shown = hc_target if transport == "hc" else block
     print(f"ok: {a.name} (kind={a.kind} transport={transport} target={shown})")
 
 def cmd_send(a):
@@ -624,8 +591,7 @@ def build():
     q.add_argument("--thread", action="append", help="只等这些 thread 的回信（可重复，防跨任务串信）")
     q.add_argument("--timeout", type=int, default=600); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_wait)
     q = s.add_parser("register"); q.add_argument("name"); q.add_argument("--kind"); q.add_argument("--block", type=int)
-    q.add_argument("--herdr-target", help="Herdr 中唯一的 Agent 名称或当前 pane ID；切换绑定时清除 Tern block")
-    q.add_argument("--hc-target", help="herdr-core (hc) 的终端地址：t7 / name / machine/t7；切换绑定时清除另两种绑定")
+    q.add_argument("--hc-target", help="herdr-core (hc) 的终端地址：t7 / name / machine/t7；切换绑定时清除 Tern block")
     q.set_defaults(fn=cmd_register)
     q = s.add_parser("send"); q.add_argument("sender"); q.add_argument("to"); q.add_argument("body", nargs="?")
     q.add_argument("--kind", default="note"); q.add_argument("--thread"); q.add_argument("--subject"); q.add_argument("--file"); q.set_defaults(fn=cmd_send)
