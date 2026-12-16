@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""S1 单投递进程（watch --all / relay）测试（unittest，仅标准库，全部 mock tern）。
+
+覆盖：一轮投多 agent / 单 agent 忙不阻塞他人（故障隔离）/ 非 tern|hc
+transport 不碰（dsh 归自己的投递进程）/ 每收件人每轮一封保序 / relay 单例锁 /
+未绑定不刷屏只warn一次 / relay_round 重查注册表。
+"""
+import io
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import warnings
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import agentmsg as am  # noqa: E402
+
+
+class FakeTern:
+    """可按 block 分别控制忙闲的替身 tern。"""
+
+    def __init__(self, busy_blocks=(), capture_text=""):
+        self.calls = []
+        self.busy_blocks = {str(b) for b in busy_blocks}
+        self.capture_text = capture_text
+
+    def __call__(self, cmd, check=True, timeout=15, capture_output=True, text=True):
+        self.calls.append(list(cmd))
+        if cmd[1] == "capture":
+            return subprocess.CompletedProcess(cmd, 0, stdout=self.capture_text, stderr="")
+        if cmd[1] == "wait":
+            rc = 124 if cmd[2] in self.busy_blocks else 0
+            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    def pastes(self):
+        return [c for c in self.calls if c[1] == "send" and c[3] == "paste"]
+
+    def pasted_blocks(self):
+        return sorted({c[2] for c in self.pastes()})
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="agentmsg-relay-"))
+        self.db = self.tmp / "mail.db"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def call(self, *args):
+        ns = am.build().parse_args(["--db", str(self.db), *[str(a) for a in args]])
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                ns.fn(ns)
+        except SystemExit as e:
+            if e.code:
+                raise
+        finally:
+            am.close_open_conns()
+        return out.getvalue(), err.getvalue()
+
+    def sql(self, q, p=()):
+        c = sqlite3.connect(self.db)
+        c.row_factory = sqlite3.Row
+        rows = c.execute(q, p).fetchall()
+        c.commit()
+        c.close()
+        return rows
+
+    def reg(self, name, block=None):
+        self.call("register", name, *(["--block", block] if block else []))
+
+    def send(self, frm, to, body="hi"):
+        if frm != "human" and not self.sql("SELECT 1 FROM agents WHERE name=?", (frm,)):
+            self.reg(frm)
+        self.call("send", frm, to, body)
+
+    def statuses(self, name):
+        return [r["status"] for r in self.sql(
+            "SELECT status FROM messages WHERE recipient=? ORDER BY id", (name,))]
+
+
+class TestRelay(Base):
+    def test_one_round_delivers_to_multiple_agents(self):
+        """S1 核心：一个 relay 进程一轮服务多个 agent，不再一人一进程。"""
+        self.reg("a1", block=111)
+        self.reg("a2", block=222)
+        self.send("human", "a1", "for-a1")
+        self.send("human", "a2", "for-a2")
+        tern = FakeTern()
+        with mock.patch.object(am.subprocess, "run", tern):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(tern.pasted_blocks(), ["111", "222"])
+        self.assertEqual(self.statuses("a1"), ["delivered"])
+        self.assertEqual(self.statuses("a2"), ["delivered"])
+
+    def test_busy_agent_does_not_block_others(self):
+        """故障隔离：a1 的 pane 忙（静默门超时）→ 保持 pending；a2 照常投递。"""
+        self.reg("a1", block=111)
+        self.reg("a2", block=222)
+        self.send("human", "a1")
+        self.send("human", "a2")
+        tern = FakeTern(busy_blocks={111})
+        with mock.patch.object(am.subprocess, "run", tern):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("a1"), ["pending"])
+        self.assertEqual(self.statuses("a2"), ["delivered"])
+
+    def test_non_terminal_transports_untouched(self):
+        """dsh 等 transport 归自己的投递进程；relay 只碰 tern/hc，不认领不告警。"""
+        self.reg("a1", block=111)
+        self.reg("d1")
+        self.sql("UPDATE agents SET transport='dsh' WHERE name='d1'")
+        self.send("human", "a1")
+        self.send("human", "d1")
+        tern = FakeTern()
+        with mock.patch.object(am.subprocess, "run", tern):
+            o, err = self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("d1"), ["pending"])  # 未被认领更未被投
+        self.assertEqual(self.statuses("a1"), ["delivered"])
+        self.assertNotIn("d1", err)
+
+    def test_once_drains_queue_in_order(self):
+        """--once 抽干可投队列（对齐 per-agent watch）：同一收件人严格按先后顺序逐封。"""
+        self.reg("a1", block=111)
+        self.send("human", "a1", "first")
+        self.send("human", "a1", "second")
+        tern = FakeTern()
+        with mock.patch.object(am.subprocess, "run", tern):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("a1"), ["delivered", "delivered"])
+        self.assertIn("msg 1", tern.pastes()[0][4])  # 先投最旧一封
+        self.assertIn("msg 2", tern.pastes()[1][4])
+
+    def test_once_leaves_skipped_for_next_cron(self):
+        """--once 遇到忙 pane 不死磕：保持 pending 退出，留给下一次 cron。"""
+        self.reg("a1", block=111)
+        self.send("human", "a1")
+        tern = FakeTern(busy_blocks={111})
+        with mock.patch.object(am.subprocess, "run", tern):
+            self.call("watch", "--all", "--once")  # 若死磕则此调用永不返回
+        self.assertEqual(self.statuses("a1"), ["pending"])
+
+    def test_relay_single_instance_lock(self):
+        """relay.lock 存在且未过期 → 第二个 relay 拒绝启动。"""
+        self.reg("a1", block=111)
+        lockdir = self.db.parent
+        self.call("init")  # 确保 db 目录存在
+        lock = lockdir / "relay.lock"
+        lock.write_text(str(os.getpid()))
+        os.utime(lock, (time.time(), time.time()))
+        with self.assertRaises(SystemExit) as cm:
+            self.call("watch", "--all", "--once")
+        self.assertNotEqual(cm.exception.code, 0)
+
+    def test_unbound_agent_warns_without_crash(self):
+        """未绑定 pane 的 agent：warn 但不影响他人，消息保持 pending。"""
+        self.reg("a1")  # 无 block
+        self.reg("a2", block=222)
+        self.send("human", "a1")
+        self.send("human", "a2")
+        tern = FakeTern()
+        with mock.patch.object(am.subprocess, "run", tern):
+            _, err = self.call("watch", "--all", "--once")
+        self.assertIn("a1", err)
+        self.assertEqual(self.statuses("a1"), ["pending"])
+        self.assertEqual(self.statuses("a2"), ["delivered"])
+
+    def test_relay_round_requeries_agents(self):
+        """relay_round 每轮重查注册表：新注册的 agent 下一轮即被服务。"""
+        self.reg("a1", block=111)
+        self.send("human", "a1")
+        conn = am.connect(am.build().parse_args(["--db", str(self.db), "agents"]), register=False)
+        tern = FakeTern()
+        with mock.patch.object(am.subprocess, "run", tern):
+            r1 = am.relay_round(conn)
+            self.assertEqual(r1, {"a1": "delivered"})
+            self.reg("a2", block=222)
+            self.send("human", "a2")
+            r2 = am.relay_round(conn)
+        conn.close()
+        self.assertIn("a2", r2)
+        self.assertEqual(r2["a2"], "delivered")
+
+    def test_relay_serves_hc_agents_too(self):
+        """hc 与 tern 是同一契约的两个实现：relay 一轮同时服务两种 transport。"""
+        import json as jsonlib
+
+        class BothCli:
+            """subprocess.run 是模块单例，只能打一次补丁：按 cmd[0] 分流 tern/hc。"""
+
+            def __init__(self):
+                self.hc_sends = []
+                self.tern = FakeTern()
+
+            def __call__(self, cmd, **kw):
+                if cmd[0] == "hc":
+                    if cmd[1] == "get":
+                        return subprocess.CompletedProcess(cmd, 0, jsonlib.dumps({"status": "idle"}), "")
+                    if cmd[1] == "send":
+                        self.hc_sends.append(list(cmd))
+                        return subprocess.CompletedProcess(cmd, 0, '{"ok":true}', "")
+                    raise AssertionError(cmd)
+                return self.tern(cmd, **kw)
+
+        self.reg("t1", block=111)
+        self.call("register", "h1", "--hc-target", "t7")
+        self.send("human", "t1")
+        self.send("human", "h1")
+        cli = BothCli()
+        with mock.patch.object(am.subprocess, "run", cli):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("t1"), ["delivered"])
+        self.assertEqual(self.statuses("h1"), ["delivered"])
+        self.assertEqual(len(cli.hc_sends), 1)
+
+    def test_watch_requires_name_or_all(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.call("watch", "--once")
+        self.assertNotEqual(cm.exception.code, 0)
+
+    def test_crash_leaves_nothing_stuck(self):
+        """投递中途异常 → 回退 pending；relay 重启（重连即 recover）后仍可投。"""
+        self.reg("a1", block=111)
+        self.send("human", "a1")
+
+        class BoomTern(FakeTern):
+            def __call__(self, cmd, **kw):
+                if cmd[1] == "send" and cmd[3] == "paste":
+                    raise subprocess.CalledProcessError(1, cmd)
+                return super().__call__(cmd, **kw)
+
+        with mock.patch.object(am.subprocess, "run", BoomTern()):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("a1"), ["pending"])  # 失败已回退
+        rows = self.sql("SELECT status FROM messages WHERE recipient='a1'")
+        self.assertNotIn("claimed", [r["status"] for r in rows])
+        with mock.patch.object(am.subprocess, "run", FakeTern()):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("a1"), ["delivered"])
+
+
+if __name__ == "__main__":
+    unittest.main()

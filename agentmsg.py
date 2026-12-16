@@ -420,7 +420,52 @@ def acquire_lock(lockfile):
             return acquire_lock(lockfile)
         return False
 
+def relay_round(conn):
+    """一轮：对所有 tern/hc 收件人各投一封（deliver_one 每封自带认领/租约/fencing）。
+    每轮重查注册表（新注册即生效）。非 tern/hc transport 归各自的投递进程，relay 不碰。
+    返回 {name: status}。"""
+    names = [r["name"] for r in conn.execute(
+        "SELECT name FROM agents WHERE transport IN ('tern','hc') ORDER BY name")]
+    return {n: deliver_one(conn, n) for n in names}
+
+
+def cmd_relay(a):
+    """单投递进程（S1）：一个进程服务所有 tern/hc agent，按目标串行，SQLite 仍是唯一真相。"""
+    conn = connect(a)
+    lockfile = db_path(a).parent / "relay.lock"
+    if not acquire_lock(lockfile):
+        die(f"另一个 relay 正在投递（{lockfile}）。确认真没有后删除该文件")
+    last = {}  # 每 agent 上次状态：unbound 只在状态跃迁时 warn 一次，不刷屏
+    print(f"relaying all agents，每 {a.interval}s 一轮，Ctrl-C 退出")
+    last_recover = time.time()
+    try:
+        while True:
+            statuses = relay_round(conn)
+            for n, st in statuses.items():
+                if st == "unbound" and last.get(n) != "unbound":
+                    print(f"warn: {n} 未绑定有效 Tern block / hc 终端地址，暂不投递", file=sys.stderr)
+                last[n] = st
+            if time.time() - last_recover > 60:  # 其他投递进程崩溃滞留的认领，每分钟过期回收一次
+                recover_claims(conn)
+                last_recover = time.time()
+            if "delivered" not in statuses.values():
+                if a.once:
+                    return  # 一轮无投递即清空完毕（适合 cron）；skipped/failed 留给下次
+                time.sleep(a.interval)  # 有投递则不睡，立刻抽干队列
+    except KeyboardInterrupt:
+        pass
+    finally:
+        lockfile.unlink(missing_ok=True)
+
+
 def cmd_watch(a):
+    if getattr(a, "all", False):
+        if a.name:
+            die("watch 的 name 与 --all 互斥：要么 watch <name>，要么 watch --all")
+        cmd_relay(a)
+        return
+    if not a.name:
+        die("watch 需要 <name> 或 --all")
     conn = connect(a)
     if not conn.execute("SELECT 1 FROM agents WHERE name=?", (a.name,)).fetchone():
         die(f"未注册的 agent: {a.name}")
@@ -728,7 +773,8 @@ def build():
     q = tt.add_parser("new"); q.add_argument("title"); q.add_argument("--assign"); q.set_defaults(fn=cmd_task_new)
     q = tt.add_parser("list"); q.add_argument("--state"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_task_list)
     q = tt.add_parser("set"); q.add_argument("id", type=int); q.add_argument("state"); q.add_argument("--assign"); q.set_defaults(fn=cmd_task_set)
-    q = s.add_parser("watch"); q.add_argument("name"); q.add_argument("--interval", type=float, default=5)
+    q = s.add_parser("watch"); q.add_argument("name", nargs="?"); q.add_argument("--interval", type=float, default=5)
+    q.add_argument("--all", action="store_true", help="单投递进程：一个进程服务所有 tern/hc agent（S1 推荐）")
     q.add_argument("--once", action="store_true", help="投完当前 pending 即退出（适合 cron）"); q.set_defaults(fn=cmd_watch)
     return p
 
