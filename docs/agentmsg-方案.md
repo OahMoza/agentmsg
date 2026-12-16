@@ -315,7 +315,7 @@ pending →(原子认领: claimed+租约2min+claim_token)→ claimed →(capture
 
 1. **只注入固定通知，不注入正文**：watcher 只投 `agentmsg.py` 的 `notify_text()` 生成的两行文本（只含可信消息 ID 与固定取信指引）；正文经 inbox/read 获取，正文长尾绝不进 pane（有回归测试）。
 2. **注入前 capture 安检**：pane 画面命中审批/提问特征（`do you want`/`allow`/`approve`/`permission`/`(y/n)`/`❯`/`esc to` 等，启发式非保证）→ 跳过本轮、消息保持 pending，稍后重试。实测：pane 卡在真实提问界面时 0 键注入。
-3. **单例锁**：`.agent-mail/watch-{name}.lock`（O_EXCL+pid），同 pane 双 watcher 并发 paste 会交叠 → 拒绝第二个。Ctrl-C 正常退出释放；**硬杀残留锁**：10 分钟后可被接管，或人工删除文件（恢复预案）。
+3. **互斥锁（2026-12-16 重写为 flock）**：`watch-{name}.lock`/`relay.lock` 用 flock 内核级锁——锁随 fd/进程存亡，kill -9 立即释放，无残留锁概念、无接管窗口、锁文件永不删除。scoped 名经 percent-slug（`itcr/dev`→`watch-itcr%2Fdev.lock`）。relay 与 per-agent watcher 统一互斥域：relay 每轮先抢收件人锁，被 fallback 持有即跳过。跨库同 pane 另按 `transport+target` 拿全局锁（`$AGENTMSG_HOME/locks/`），限制：仅同一用户同机同锁目录内有效。
 4. **失败退回**：tern 命令任何失败（含 pane 已死）→ 带 token 回退 pending + warn，`--once` 模式停手（修复了 v2.0 失败即无限重试的死循环）。
 
 > 注：早期模板曾含发件人、kind 与正文预览，2026-10-20 起已移除（见 `e14e81f` 与 README「消息已读与通知安全」）；本节其余条款保留为评审当时的记录。
@@ -335,7 +335,7 @@ pending →(原子认领: claimed+租约2min+claim_token)→ claimed →(capture
 | ~~安检对备用屏型 TUI 失明~~ **归因修正（2026-10-15）**：受控实验证明 tern capture 本就跟随活动屏（1049/2026 均可见）；omp 不可见是其**应用侧渲染路径**问题（帧未进 tern 文本模型，根因待源码调查，见 tern-capture-active-spec.md §8）。运营上 omp 自动放行无审批框，且静默门已兜住忙时注入。**补充（二轮外测）**：omp 并非全盲——idle 提示符行（`❯`）capture 可见，盲的是干活时的帧 | 盲区远小于原判断 | 待 omp/tern 源码级定位；claude 侧 capture 安检已实证有效 |
 | ~~裸 `❯` 词表永久卡死 omp 投递~~ **外测发现即修（2026-10-16）**：omp 空闲提示符就是 `❯`，裸 substring 匹配使 omp 的 watch 永远 skip（测评员被迫手投）。已改为 `❯ 1.`（claude 审批框选项行精确特征）+ omp idle 提示符回归用例；per-kind 词表待第三个真需求再加 | omp watch 恢复可用 | claude 审批检测仍由 do you want/allow/❯ 1. 承担；新增审批 UI 文案时先想"它是否也是某 agent 的常态屏" |
 | ~~claude auto mode 卡权限门~~ **已解决（2026-10-16）**：改用 `claude --permission-mode bypassPermissions` 启动 agent pane，实测全协议闭环（read→reply→done，还会自报状态）。安检词表同步修正：移除裸 `permission`（claude 状态栏 "bypass permissions on" 会永久误杀），审批检测由 `do you want`/`allow`/`❯ 1.` 承担 | claude 成为协议执行最标准的 agent | bypass = 用户显式选择信任 pane 内 agent；词表新增文案时注意勿收录模式指示词 |
-| 硬杀 watcher 留下 fresh 锁，10 分钟内新 watcher 被拒 | 设计使然（防交叠优先） | `rm .agent-mail/watch-*.lock` 或等 10 分钟接管 |
+| ~~硬杀 watcher 残留锁~~ **已消除（2026-12-16 flock 化）**：锁随进程存亡，kill -9 立即释放，无接管窗口 | 无残留风险 | 切勿手删锁文件——文件存在 ≠ 上锁，删除反会劈裂互斥域 |
 | synchronous=NORMAL 断电丢最近写入 | WAL+NORMAL：进程崩溃安全，断电窗口存在 | 消息总线可容忍；要更强改 `PRAGMA synchronous=FULL` 一行 |
 | pwsh 等 shell pane 会把通知行当命令报错 | 预期行为（对 claude/codex pane 是下一条用户消息） | shell 型 agent 建议由脚本消费通知 |
 

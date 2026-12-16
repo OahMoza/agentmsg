@@ -60,6 +60,11 @@ WantedBy=default.target
 
 `systemctl --user enable --now agentmsg-relay`。崩溃滞留的认领由租约过期回收（relay 每分钟顺手做），pending 不丢。
 
+投递互斥（flock 内核级锁，进程死亡含 kill -9 即释放，无残留锁概念）：
+
+- `relay.lock`（账本同级）：relay 单例；`watch-<name>.lock`（账本同级）：每个收件人一把。relay 每轮先抢收件人锁再投——per-agent fallback 持有时 relay 跳过该收件人，**两者永不同时对同一目标投递**。
+- 跨库同 pane：paste/提交关键段按 `transport+target` 拿全局锁（`$AGENTMSG_HOME/locks/` 或 `AGENTMSG_LOCK_DIR`），抢不到即暂缓下轮再来。**限制**：互斥域只在「同一用户同一台机器同一个锁目录」内成立——不同 `AGENTMSG_HOME` 的进程互斥域分裂，跨机无效。锁文件本身永不删除（文件存在 ≠ 上锁；删文件反而会劈裂互斥域），`doctor` 的 locks 段标注真实持锁状态。
+
 ## 命令一览
 
 | 命令 | 作用 |

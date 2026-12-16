@@ -57,8 +57,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="agentmsg-test-"))
         self.db = self.tmp / "mail.db"
+        self._env = mock.patch.dict(os.environ, {"AGENTMSG_LOCK_DIR": str(self.tmp / "locks")})
+        self._env.start()  # 全局 target 锁隔离进临时目录，不碰真实 ~/.agentmsg/locks
 
     def tearDown(self):
+        self._env.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def ns(self, *args):
@@ -380,38 +383,53 @@ class TestTernSafety(Base):
 
 
 class TestWatcherLock(Base):
-    """B3：watcher 单例锁；残留锁可接管；退出释放。"""
+    """B3 重写（flock 语义）：watcher 单例互斥；残留文件不阻塞；退出后锁可再拿。
+
+    flock 下「文件存在」不等于「上锁」——锁文件永不删，持锁状态随 fd/进程存亡。"""
 
     def test_second_watcher_refused(self):
+        """锁被持有时第二个 watcher 拒绝启动；锁文件内容无关紧要。"""
         self.call("init")
         self.reg("tester", block=111)
         lock = self.tmp / "watch-tester.lock"
-        lock.write_text("999999")
-        with self.assertRaises(SystemExit):
-            _, err = self.call("watch", "tester", "--once")
-        # die 的消息走 stderr；这里只需确认拒绝退出。stderr 已被吞，重放校验锁存在
-        self.assertTrue(lock.exists())
+        fd = am.acquire_lock(lock)  # 本进程持锁模拟另一个 watcher（跨 open 即互斥）
+        self.assertIsNotNone(fd)
+        try:
+            with self.assertRaises(SystemExit):
+                self.call("watch", "tester", "--once")
+        finally:
+            am.release_lock(fd)
 
-    def test_stale_lock_taken_over(self):
+    def test_leftover_lock_file_does_not_block(self):
+        """崩溃残留自愈：锁文件在但无人持锁（kill -9 后内核已释放）→ 新 watcher 正常起跑。"""
         self.call("init")
         self.reg("tester", block=111)
-        lock = self.tmp / "watch-tester.lock"
-        lock.write_text("999999")
-        old = time.time() - am.WATCH_LOCK_MINUTES * 60 - 60
-        os.utime(lock, (old, old))
+        (self.tmp / "watch-tester.lock").write_text("pid=999999\n")  # 死进程残骸
         self.send("dev", "tester", "任务A")
         fake = FakeTern()
         with mock.patch.object(am.subprocess, "run", fake):
             self.call("watch", "tester", "--once")
-        self.assertFalse(lock.exists())  # 投完释放
+        self.assertEqual(len(fake.sends()), 2)  # paste+enter 都执行了
 
     def test_lock_released_after_run(self):
+        """退出即释放：文件残留无害，紧接着第二个 watcher 能再跑（无任何等待窗口）。"""
         self.call("init")
         self.reg("tester", block=111)
         fake = FakeTern()
         with mock.patch.object(am.subprocess, "run", fake):
             self.call("watch", "tester", "--once")
-        self.assertFalse((self.tmp / "watch-tester.lock").exists())
+            self.call("watch", "tester", "--once")  # 立即再起跑不拒绝即释放生效
+        self.assertTrue((self.tmp / "watch-tester.lock").exists())  # 文件不删，语义在 flock
+
+    def test_scoped_agent_lock_slug(self):
+        """scoped 名 itcr/dev 含 /：锁文件名必须 slug 化，否则建锁 ENOENT（已复现的 bug）。"""
+        self.call("init")
+        self.call("register", "itcr/tester", "--block", "111")
+        fake = FakeTern()
+        with mock.patch.object(am.subprocess, "run", fake):
+            self.call("watch", "itcr/tester", "--once")  # 修复前：open 子目录不存在 → ENOENT 崩溃
+        self.assertTrue((self.tmp / "watch-itcr%2Ftester.lock").exists())
+        self.assertFalse((self.tmp / "watch-itcr").exists())
 
 
 class TestActivity(Base):

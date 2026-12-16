@@ -11,10 +11,15 @@
 """
 import argparse, json, os, secrets, shlex, shutil, sqlite3, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
+from urllib.parse import quote
+
+try:
+    import fcntl
+except ImportError:  # Windows：无 fcntl，走 msvcrt 字节锁分支
+    fcntl = None
 
 STALE_MINUTES = 15  # ponytail: 状态租约固定 15 分钟；要可调再加 --stale
 CLAIM_LEASE_MINUTES = 2  # ponytail: 认领租约 2 分钟（paste 最多 ~30s），只兜崩溃，够用
-WATCH_LOCK_MINUTES = 10  # ponytail: watcher 锁残留阈值，超时可接管
 IDLE_GATE_MS = 1500  # ponytail: 投递前输出静默门（tern skill 纪律：不低于 1500，宁可多等）
 # 静默门的等待窗口。3s 太短：pane 刚结束一轮（标题生成/后台请求/输出衰减）时，
 # 3s 内常凑不满连续 1.5s 静默 → 被判「疑似忙」而 skip，消息长期滞留 pending。
@@ -415,8 +420,16 @@ def deliver_one(conn, name):
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——pane 疑似在等审批/提问，保持 pending 稍后重试", file=sys.stderr)
             return "skipped"
-        _tern(ag["tern_block_id"], "paste", notify_text(row, conn_db_file(conn)))
-        _tern(ag["tern_block_id"], "keys", "enter")
+        tfd = acquire_target_lock("tern", ag["tern_block_id"])  # 跨库同 pane 互斥：关键段串行
+        if tfd is None:
+            revert(conn, row["id"], row["claim_token"])
+            print(f"skip: msg {row['id']} 暂缓——block {ag['tern_block_id']} 正被别的投递进程占用，保持 pending", file=sys.stderr)
+            return "skipped"
+        try:
+            _tern(ag["tern_block_id"], "paste", notify_text(row, conn_db_file(conn)))
+            _tern(ag["tern_block_id"], "keys", "enter")
+        finally:
+            release_lock(tfd)
         if finalize(conn, row["id"], row["claim_token"]):
             print(f"delivered: msg {row['id']} → {name} (block {ag['tern_block_id']})")
             return "delivered"
@@ -441,7 +454,16 @@ def deliver_one_hc(conn, name, target):
     row = got
     try:
         from agentmsg_hc import submit_notification
-        if not submit_notification(target, notify_text(row, conn_db_file(conn))):
+        tfd = acquire_target_lock("hc", target)  # 跨库同终端互斥：探测+提交串行
+        if tfd is None:
+            revert(conn, row["id"], row["claim_token"])
+            print(f"skip: msg {row['id']} 暂缓——hc target={target} 正被别的投递进程占用，保持 pending", file=sys.stderr)
+            return "skipped"
+        try:
+            accepted = submit_notification(target, notify_text(row, conn_db_file(conn)))
+        finally:
+            release_lock(tfd)
+        if not accepted:
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——hc 终端非 idle/done 或状态未知，保持 pending", file=sys.stderr)
             return "skipped"
@@ -454,35 +476,130 @@ def deliver_one_hc(conn, name, target):
         print(f"warn: msg {row['id']} hc 投递失败或结果不明，已退回队列: {e}", file=sys.stderr)
         return "failed"
 
+def lock_slug(name):
+    """收件人/目标名 → 锁文件名安全 slug。scoped 名 itcr/dev 含 /，直拼路径会 ENOENT；
+    percent 编码是单射，不同名永不撞锁（裸名不含特殊字符时文件名不变）。"""
+    return quote(str(name), safe="")
+
+
+def _lock_nb(fd):
+    """非阻塞拿 OS 级互斥锁；被持有抛 OSError。锁随 fd 关闭/进程死亡（含 kill -9）自动释放。"""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:  # Windows：msvcrt 字节锁，语义同为随 fd/进程释放
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+
 def acquire_lock(lockfile):
-    """B：watcher 单例保险（同 pane 并发 paste 会交叠）。O_EXCL 建锁 + pid；
-    残留锁（超 WATCH_LOCK_MINUTES）可接管。"""
+    """B：投递互斥（同 pane 并发 paste 会交叠）。flock/msvcrt 内核级锁——
+    无残留锁概念、无需心跳、永不删锁文件（文件存在 ≠ 上锁，删除锁文件反而会劈裂互斥域）。
+    拿到返回 fd（调用方必须保持引用，关闭即释放）；已被持有返回 None。"""
+    fd = os.open(lockfile, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fd = os.open(lockfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(fd, str(os.getpid()).encode())
+        _lock_nb(fd)
+    except OSError:
         os.close(fd)
-        return True
-    except FileExistsError:
-        if time.time() - lockfile.stat().st_mtime > WATCH_LOCK_MINUTES * 60:
-            lockfile.unlink(missing_ok=True)
-            return acquire_lock(lockfile)
+        return None
+    try:  # pid 只是给运维看的线索，写不进去不影响互斥
+        os.ftruncate(fd, 0)
+        os.write(fd, f"pid={os.getpid()}\n".encode())
+    except OSError:
+        pass
+    return fd
+
+
+def release_lock(fd):
+    """释放 acquire_lock 拿到的锁（关闭 fd 即释放；进程退出时内核兜底）。"""
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def lock_held(lockfile):
+    """只读探测锁是否正被持有（doctor 用）：文件不存在或能立即拿到 = 空闲。"""
+    try:
+        fd = os.open(lockfile, os.O_RDWR)
+    except OSError:
         return False
+    try:
+        try:
+            _lock_nb(fd)
+        except OSError:
+            return True
+        return False  # 拿到了 = 空闲；except/finally 的 close 顺手放掉
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def target_lock_dir():
+    """跨库全局互斥锁目录：AGENTMSG_LOCK_DIR（测试钩子）> $AGENTMSG_HOME/locks > ~/.agentmsg/locks。
+    限制：互斥域按「同一用户同一台机器同一个锁目录」成立——不同 AGENTMSG_HOME 的进程互斥域分裂，跨机无效。"""
+    env = os.environ
+    if env.get("AGENTMSG_LOCK_DIR"):
+        return Path(env["AGENTMSG_LOCK_DIR"]).expanduser()
+    home = Path(env["AGENTMSG_HOME"]).expanduser() if env.get("AGENTMSG_HOME") else Path.home() / ".agentmsg"
+    return home / "locks"
+
+
+def acquire_target_lock(transport, target):
+    """跨库/同库同 pane 的全局互斥：投递关键段（paste+Enter / hc 提交）按 transport+target 串行。
+    非阻塞——抢不到或锁设施不可用都返回 None，调用方按 fail-closed 暂缓（下轮再来），绝不并发 paste。"""
+    try:
+        d = target_lock_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        return acquire_lock(d / f"target-{transport}-{lock_slug(target)}.lock")
+    except OSError as e:
+        print(f"warn: target 锁不可用（{e}），本轮暂缓投递", file=sys.stderr)
+        return None
 
 def relay_round(conn):
     """一轮：对所有 tern/hc 收件人各投一封（deliver_one 每封自带认领/租约/fencing）。
     每轮重查注册表（新注册即生效）。非 tern/hc transport 归各自的投递进程，relay 不碰。
+    统一互斥域：每收件人每轮先抢 watch-<name>.lock——被 per-agent watcher（或别的投递者）
+    持有则本轮跳过该收件人（'locked'），relay 与 fallback 永不同时对同一目标投递。
     返回 {name: status}。"""
     names = [r["name"] for r in conn.execute(
         "SELECT name FROM agents WHERE transport IN ('tern','hc') ORDER BY name")]
-    return {n: deliver_one(conn, n) for n in names}
+    lockdir = conn_db_file(conn).parent
+    out = {}
+    for n in names:
+        try:
+            fd = acquire_lock(lockdir / f"watch-{lock_slug(n)}.lock")
+        except OSError as e:
+            print(f"warn: {n} 收件人锁不可用（{e}），本轮跳过", file=sys.stderr)
+            out[n] = "failed"
+            continue
+        if fd is None:
+            out[n] = "locked"  # per-agent fallback 持有中——它自己会投，relay 不抢
+            continue
+        try:
+            out[n] = deliver_one(conn, n)
+        except Exception as e:  # 收容：单收件人异常不拖垮整个 relay（claim/binding 之外的漏网）
+            try:
+                conn.rollback()  # 防半截事务毒化共享连接
+            except Exception:
+                pass
+            print(f"warn: {n} 投递异常已跳过: {e}", file=sys.stderr)
+            out[n] = "failed"
+        finally:
+            release_lock(fd)
+    return out
 
 
 def cmd_relay(a):
     """单投递进程（S1）：一个进程服务所有 tern/hc agent，按目标串行，SQLite 仍是唯一真相。"""
     conn = connect(a)
-    lockfile = db_path(a).parent / "relay.lock"
-    if not acquire_lock(lockfile):
-        die(f"另一个 relay 正在投递（{lockfile}）。确认真没有后删除该文件")
+    lockpath = db_path(a).parent / "relay.lock"
+    lockfd = acquire_lock(lockpath)
+    if lockfd is None:
+        die(f"另一个 relay 正在投递（持锁 pid 见 {lockpath}；pgrep -af 'watch --all' 核实）")
     last = {}  # 每 agent 上次状态：unbound 只在状态跃迁时 warn 一次，不刷屏
     print(f"relaying all agents，每 {a.interval}s 一轮，Ctrl-C 退出")
     last_recover = time.time()
@@ -503,7 +620,7 @@ def cmd_relay(a):
     except KeyboardInterrupt:
         pass
     finally:
-        lockfile.unlink(missing_ok=True)
+        release_lock(lockfd)  # 只放自己的 fd；锁文件永不删（删了反而劈裂互斥域）
 
 
 def cmd_watch(a):
@@ -518,9 +635,11 @@ def cmd_watch(a):
     a.name = resolve_name(conn, a.name, current_project(a))
     if not conn.execute("SELECT 1 FROM agents WHERE name=?", (a.name,)).fetchone():
         die(f"未注册的 agent: {a.name}")
-    lockfile = db_path(a).parent / f"watch-{a.name}.lock"
-    if not acquire_lock(lockfile):
-        die(f"另一个 watcher 正在投递 {a.name}（{lockfile}）。确认真没有后删除该文件")
+    lockpath = db_path(a).parent / f"watch-{lock_slug(a.name)}.lock"
+    lockfd = acquire_lock(lockpath)
+    if lockfd is None:
+        die(f"另一个 watcher/relay 正在投递 {a.name}（持锁 pid 见 {lockpath}；"
+            f"relay 轮转间隙再试，或确认持锁进程）")
     def loop(once):
         while True:
             st = deliver_one(conn, a.name)
@@ -537,7 +656,7 @@ def cmd_watch(a):
     except KeyboardInterrupt:
         pass
     finally:
-        lockfile.unlink(missing_ok=True)
+        release_lock(lockfd)  # 只放自己的 fd，不碰锁文件本身
 
 def guess_project(cwd=None):
     """项目名猜测：cwd 向上找 .git 取根目录名；找不到取 cwd 名（与 CONTEXT.md 一致）。"""
@@ -581,7 +700,9 @@ def cmd_doctor(a):
             locks = sorted(x.name for x in p.parent.glob("watch-*.lock"))
             if (p.parent / "relay.lock").exists():
                 locks.append("relay.lock")
-            info["locks"] = locks
+            info["locks"] = [  # 文件存在 ≠ 上锁（flock 语义下锁文件永不删）；标注真实持锁状态
+                f"{n}({'held' if lock_held(p.parent / n) else 'free'})" for n in locks]
+            info["target_lock_dir"] = str(target_lock_dir())
             att = p.parent / "attachments"
             info["attachments"] = sum(1 for x in att.iterdir() if x.is_file()) if att.is_dir() else 0
         finally:

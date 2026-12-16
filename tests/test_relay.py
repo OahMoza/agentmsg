@@ -54,8 +54,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="agentmsg-relay-"))
         self.db = self.tmp / "mail.db"
+        self._env = mock.patch.dict(os.environ, {"AGENTMSG_LOCK_DIR": str(self.tmp / "locks")})
+        self._env.start()  # 全局 target 锁隔离进临时目录，不碰真实 ~/.agentmsg/locks
 
     def tearDown(self):
+        self._env.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, *args):
@@ -154,16 +157,66 @@ class TestRelay(Base):
         self.assertEqual(self.statuses("a1"), ["pending"])
 
     def test_relay_single_instance_lock(self):
-        """relay.lock 存在且未过期 → 第二个 relay 拒绝启动。"""
+        """relay.lock 被持有 → 第二个 relay 拒绝启动；残留文件本身（无人持锁）不拒绝。"""
         self.reg("a1", block=111)
-        lockdir = self.db.parent
         self.call("init")  # 确保 db 目录存在
-        lock = lockdir / "relay.lock"
-        lock.write_text(str(os.getpid()))
-        os.utime(lock, (time.time(), time.time()))
-        with self.assertRaises(SystemExit) as cm:
+        lock = self.db.parent / "relay.lock"
+        fd = am.acquire_lock(lock)  # 本进程持锁模拟活 relay——10 分钟后也不会被误判残留
+        self.assertIsNotNone(fd)
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                self.call("watch", "--all", "--once")
+            self.assertNotEqual(cm.exception.code, 0)
+        finally:
+            am.release_lock(fd)
+        # 释放后（含 kill -9 残骸场景：文件在、锁不在）立即可以起跑
+        tern = FakeTern()
+        with mock.patch.object(am.subprocess, "run", tern):
             self.call("watch", "--all", "--once")
-        self.assertNotEqual(cm.exception.code, 0)
+
+    def test_relay_skips_recipient_owned_by_watcher(self):
+        """统一互斥域：watch-<name>.lock 被 per-agent fallback 持有 → relay 本轮跳过该收件人，
+        绝不并发投递；其余收件人照常。锁释放后 relay 恢复服务。"""
+        self.reg("a1", block=111)
+        self.reg("a2", block=222)
+        self.send("human", "a1")
+        self.send("human", "a2")
+        fd = am.acquire_lock(self.db.parent / "watch-a1.lock")  # 模拟 fallback watcher 持锁
+        self.assertIsNotNone(fd)
+        try:
+            tern = FakeTern()
+            with mock.patch.object(am.subprocess, "run", tern):
+                self.call("watch", "--all", "--once")
+            self.assertEqual(self.statuses("a1"), ["pending"])    # relay 没碰
+            self.assertEqual(self.statuses("a2"), ["delivered"])  # 他人不受影响
+            self.assertEqual(tern.pasted_blocks(), ["222"])
+        finally:
+            am.release_lock(fd)
+        with mock.patch.object(am.subprocess, "run", FakeTern()):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("a1"), ["delivered"])  # 锁释放后恢复
+
+    def test_target_lock_serializes_cross_db_paste(self):
+        """跨库同 pane 全局互斥：target 锁被持有 → fail-closed 暂缓（保持 pending），
+        绝不并发 paste；释放后正常投递。"""
+        self.reg("a1", block=111)
+        self.send("human", "a1")
+        lockdir = Path(os.environ["AGENTMSG_LOCK_DIR"])
+        lockdir.mkdir(parents=True, exist_ok=True)  # 父目录由 acquire_target_lock 负责建，直拿底层锁得自己建
+        fd = am.acquire_lock(lockdir / "target-tern-111.lock")  # 模拟另一账本的投递进程在 paste
+        self.assertIsNotNone(fd)
+        try:
+            tern = FakeTern()
+            with mock.patch.object(am.subprocess, "run", tern):
+                _, err = self.call("watch", "--all", "--once")
+            self.assertEqual(self.statuses("a1"), ["pending"])
+            self.assertEqual(tern.pastes(), [])  # 一次 paste 都没发生
+            self.assertIn("占用", err)
+        finally:
+            am.release_lock(fd)
+        with mock.patch.object(am.subprocess, "run", FakeTern()):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(self.statuses("a1"), ["delivered"])
 
     def test_unbound_agent_warns_without_crash(self):
         """未绑定 pane 的 agent：warn 但不影响他人，消息保持 pending。"""
@@ -269,8 +322,11 @@ class TestRelayConcurrency(Base):
             ns = am.build().parse_args(["--db", str(self.db), "agents"])
             conn = am.connect(ns, register=False)
             start.wait()
-            for _ in range(60):  # 每线程多轮，覆盖 busy/被抢路径
-                am.relay_round(conn)
+            for _ in range(600):  # 收件人互斥锁下投递跨线程串行化（设计意图），
+                am.relay_round(conn)   # 固定轮数预算不可靠——抽到无 pending 为止；
+                if not conn.execute(   # 在投的 claimed 会随本轮 finalize 落完
+                    "SELECT 1 FROM messages WHERE status='pending'").fetchone():
+                    break
             conn.close()
 
         with mock.patch.object(am.subprocess, "run", fake):
