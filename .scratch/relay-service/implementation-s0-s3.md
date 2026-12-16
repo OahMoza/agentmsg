@@ -1,6 +1,8 @@
 # S0–S3 实施交接（2026-12-16 一夜完成）
 
 > 依据：`docs/research-local-relay.md` 的分阶段路线。状态：S0/S1 完整落地；S2 落地声明式版本；S3 落地 opt-in 核心。116 个测试全绿（基线 52 → 116）。
+>
+> **裁决已下（2026-12-16 用户）：全部按报告建议执行，见文末「裁决记录」。本文件由「待裁决交接」转为「已定稿的实施记录」。**
 
 ## 已完成
 
@@ -32,23 +34,28 @@
 - `--project` 全局/子命令两个位置都可用；`inbox --project X` 按 sender project 过滤。
 - 真实账本验证：itcrmainative 生产库拷贝上迁移无损，legacy 工作流逐字节不变，scope/legacy 混用正确。
 
-## 偏离调研的决策（需要你裁决）
+## 实施期偏离调研的三处决策（已随裁决定稿）
 
-1. **解析顺序改为 exact-first，不是 research §4.5 的 scope-first。** 理由：scope-first 会让已存在的 legacy 裸名地址被 scope 同名**静默重定向**——`dev` 原来指 legacy `dev`，队友重注册 `itcr/dev` 后 `dev` 改指别人，违反 CONTEXT 的「地址注册后不可更改」；且 `reply` 重发时收件人会被改姓（实测场景已做成回归测试 `test_reply_to_legacy_not_redirected_to_scoped`）。代价：冲突并存时 scope 名要写全地址。若你更看重迁移期的透明切换，改回 scoped-first 只需调换 `resolve_name` 两段顺序。
+1. **解析顺序 exact-first，不是 research §4.5 的 scope-first（裁决①：保留，不改回）。** 理由：scope-first 会让已存在的 legacy 裸名地址被 scope 同名**静默重定向**——`dev` 原来指 legacy `dev`，队友重注册 `itcr/dev` 后 `dev` 改指别人，违反 CONTEXT 的「地址注册后不可更改」；且 `reply` 重发时收件人会被改姓（回归测试 `test_reply_to_legacy_not_redirected_to_scoped`）。代价：冲突并存时 scope 名要写全地址。若未来想改回 scoped-first，只需调换 `resolve_name` 两段顺序——但需先重新裁决。
 2. **inbox --project 按 sender_project 过滤。** recipient_project 对同一收件人是常量，按它过滤是恒真的废话；调研未点破这一层。
 3. **注册拒绝空白字符名**（此前不限制）。shlex 能转义所以理论上能跑，但通知粘贴进终端视觉上是注入面。
 
-## 留给你决策的清单
+## 裁决记录（2026-12-16 用户）
 
-| # | 事项 | 现状 | 建议 |
+> 原话：「按你的建议来」。八条全部定稿，后续若要翻案需显式重新裁决。
+
+| # | 事项 | 裁决 | 落地状态 |
 |---|---|---|---|
-| D1 | 裸名注册默认 scope 化（B2 翻案） | opt-in | 观察一阵子 scope 使用再定 |
-| D2 | 「共享模式」强制 --as 的界定机制 | 声明即校验，未声明宽容 | 候选：库 meta 表开关 /  env / 默认强制+human 例外 |
-| D3 | 迁移工具（裸名→scope 改写信史，dry-run） | 未做 | legacy 裸名在共享库永远合法，迁移是美容不是必需 |
-| D4 | N7 过期/停车（attempts/expired） | 未做，pending 永不死 | 忙 skip 与死 agent 难区分，误杀比不杀更糟，需要仔细设计 |
-| D5 | itcrmainative 生产库迁入 `~/.agentmsg` | 未动，shim 仍写死指它 | 确认共享库时代开始后：`sqlite3 backup` 拷贝 + 简化 shim |
-| D6 | relay 常驻部署 | README 给了 systemd unit | 你决定要不要 enable；我没在你机器上起任何 daemon |
-| D7 | S4 daemon/RPC | 未做 | 调研自己说可选第二阶段，先跑 B 形态 |
+| ① | exact-first vs scope-first 解析顺序 | **保留 exact-first，不改回** | 已是实现现状，无需动作 |
+| D1 | 裸名注册默认 scope 化（B2 翻案） | **先观察，保持 opt-in** | 现状即终态（直到翻案）：裸名注册照旧裸名，scope 只经显式 `project/name` / `--project` / `AGENTMSG_PROJECT` 进入 |
+| D2 | 「共享模式」强制 --as | **保持现状，不做强制**：声明即校验、未声明宽容 | 已是实现现状，无需动作 |
+| D3 | 迁移工具（裸名→scope 改写信史） | **不做** | legacy 裸名在共享库永远合法，不迁移 |
+| D4 | N7 过期/停车（attempts/expired） | **不做** | pending 永不死是接受的行为；队列堆积靠 `doctor`/人工观察 |
+| D5 | itcrmainative 生产库迁入 `~/.agentmsg` | **暂不迁** | shim 维持写死 `--db` 指生产库；legacy 库经定位器沿用，行为不变 |
+| D6 | relay 常驻部署 | **不 enable、不起 daemon** | README 的 systemd unit 仅为模板；`watch --all` 按需手跑 |
+| D7 | S4 daemon/RPC | **不做** | 运行形态定稿为 B：共享账本 + `watch --all` + 定位器 + scope 寻址 |
+
+裁决后的运行形态（定稿）：每项目 legacy 库或共享库由定位器自然决定；投递按需手跑 `watch --all`（或 per-agent `watch` fallback）；身份声明自愿但通知已自带；scope 寻址谁用谁 opt-in。
 
 ## 立即可用
 
