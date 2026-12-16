@@ -107,8 +107,8 @@ class TestHcTransport(unittest.TestCase):
         # hc → tern → hc，每次重注册都只留一种绑定
         cases = [
             (["--hc-target", "t7"], ("hc", None, "t7")),
-            (["--block", 111], ("tern", 111, None)),
-            (["--hc-target", "vps/t9"], ("hc", None, "vps/t9")),
+            (["--block", 111, "--rebind"], ("tern", 111, None)),
+            (["--hc-target", "vps/t9", "--rebind"], ("hc", None, "vps/t9")),
         ]
         for argv, expected in cases:
             with self.subTest(argv=argv):

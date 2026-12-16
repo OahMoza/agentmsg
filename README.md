@@ -189,7 +189,7 @@ Tern 的输出静默和 `working=false` 不能证明空闲或安全；具体完�
 
 Tern 忙碌信号来自 `tern inspect --json`（隔离实验，2026-10-30）：客户端 `0.9.8 (f21d9a3)`，受测 omp `18.14.0`；daemon 版本未取得。omp 任务期间观察到 `working=true`，回答后为 `false`；PowerShell 执行 30 秒等待任务、完成标记尚未出现（忙而静默）时观察到 `working=false`。尚未覆盖其他 Agent、审批/提问、其他渲染形态及 daemon 一致性；`working` 字段的内部来源也未查明，0.9.5–0.9.8 的逐版发布记录未取得。按当前证据，watcher 不把 `working` 接入投递判断。
 
-`--block <int>` 与 `--hc-target <t7|name|machine/t7>` 互斥，重注册即换绑。旧版 `herdr` 0.9.x CLI transport（`--herdr-target` / `agentmsg_herdr.py` / `skills/herdr/`）已移除；旧库中 `transport='herdr'` 的行按未绑定处理，重注册时归一为未绑定的 `tern`。
+`--block <int>` 与 `--hc-target <t7|name|machine/t7>` 互斥。变更已有绑定（换 pane/换 transport）默认拒绝，须显式 `--rebind`（防撞名静默改投）；同 target 重注册幂等，未绑定者首次绑定不受限。无 target 的重注册（改 kind 等）原样保留旧 transport 与绑定。旧版 `herdr` 0.9.x CLI transport（`--herdr-target` / `agentmsg_herdr.py` / `skills/herdr/`）已移除；旧库中 `transport='herdr'` 的行按未绑定处理，重注册时归一为未绑定的 `tern`。
 
 ## 消息已读与通知安全（2026-10-20）
 

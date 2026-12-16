@@ -765,13 +765,23 @@ def cmd_register(a):
         transport, block, hc_target = "hc", None, a.hc_target
     elif a.block is not None:
         transport, block, hc_target = "tern", a.block, None
-    elif old and old["transport"] == "hc":
-        transport, block, hc_target = "hc", None, old["hc_target"]
-    elif old and old["transport"] == "tern":
-        transport, block, hc_target = "tern", old["tern_block_id"], None
+    elif old and old["transport"] != "herdr":
+        # 无 target 重注册（改 kind 等）：原样保留旧 transport/绑定——dsh 等 relay 不认但
+        # 有自己投递进程的 transport 不得洗回 tern。唯一例外是已移除的 herdr：归一为未绑定
+        # tern，让 relay 以 unbound 提示重绑（迁移语义，README 契约）
+        transport, block, hc_target = old["transport"], old["tern_block_id"], old["hc_target"]
     else:
-        # 无绑定，或旧库遗留的已移除 transport（herdr）：回到未绑定状态
-        transport, block, hc_target = "tern", None, None
+        transport, block, hc_target = "tern", None, None  # 新注册无 target / 遗留 herdr：未绑定 tern
+
+    explicit = a.block is not None or a.hc_target is not None
+    if old and explicit:
+        had_target = old["tern_block_id"] is not None or old["hc_target"] is not None
+        same = (transport, block, hc_target) == (old["transport"], old["tern_block_id"], old["hc_target"])
+        if had_target and not same and not getattr(a, "rebind", False):
+            oldshown = old["hc_target"] if old["transport"] == "hc" else old["tern_block_id"]
+            newshown = hc_target if transport == "hc" else block
+            die(f"'{name}' 已绑定 {old['transport']} target={oldshown}，改为 {transport} target={newshown} 是重绑——"
+                f"确认换绑加 --rebind（撞名/静默改投防护）")
 
     changed = not old or (
         transport, block, hc_target
@@ -973,6 +983,7 @@ def build():
     q = s.add_parser("register"); q.add_argument("name"); q.add_argument("--kind"); q.add_argument("--block", type=int)
     q.add_argument("--project", default=argparse.SUPPRESS, help="scope 化注册：裸名注册为 project/name（也可用 AGENTMSG_PROJECT）")
     q.add_argument("--hc-target", help="herdr-core (hc) 的终端地址：t7 / name / machine/t7；切换绑定时清除 Tern block")
+    q.add_argument("--rebind", action="store_true", help="显式确认重绑：变更已有 target 时必须带，防撞名静默改投")
     q.set_defaults(fn=cmd_register)
     q = s.add_parser("send"); q.add_argument("sender"); q.add_argument("to"); q.add_argument("body", nargs="?")
     q.add_argument("--project", default=argparse.SUPPRESS, help="裸名解析 scope（缺省取 AGENTMSG_PROJECT 或 git 根目录名）")

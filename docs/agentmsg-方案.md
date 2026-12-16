@@ -323,7 +323,7 @@ pending →(原子认领: claimed+租约2min+claim_token)→ claimed →(capture
 ### 10.3 活性与身份
 
 - **sweep 豁免 working**：长任务数小时不碰信箱不会被误判死；静默的 working 靠 agents 列表 stale 标记 + tern capture 由主控裁决。
-- **重绑即新会话**：`register --block 换新 id` → state 重置 idle（旧会话状态不带到新 pane）；不带 --block 的 register 只改 kind，状态保留。
+- **重绑即新会话**：`register --block 换新 id --rebind`（2026-12-16 起重绑须显式确认）→ state 重置 idle（旧会话状态不带到新 pane）；不带 --block 的 register 只改 kind，状态与 transport 保留。
 - **watcher 每次投递重读绑定**：中途重绑立即生效，旧 watcher 不会往旧 pane 打字。
 
 ### 10.4 已知残余风险（明确列出，不装不存在）

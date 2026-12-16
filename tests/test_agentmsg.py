@@ -88,8 +88,9 @@ class Base(unittest.TestCase):
         c.close()
         return rows
 
-    def reg(self, name, block=None, kind="test"):
-        self.call("register", name, "--kind", kind, *(["--block", block] if block else []))
+    def reg(self, name, block=None, kind="test", rebind=False):
+        self.call("register", name, "--kind", kind, *(["--block", block] if block else []),
+                  *(["--rebind"] if rebind else []))
 
     def send(self, frm, to, body="hi", **kw):
         if frm != "human" and not self.sql("SELECT 1 FROM agents WHERE name=?", (frm,)):
@@ -432,6 +433,61 @@ class TestWatcherLock(Base):
         self.assertFalse((self.tmp / "watch-itcr").exists())
 
 
+class TestRebindProtection(Base):
+    """register 重绑保护：已有 target 变更默认拒绝（撞名不静默覆盖），--rebind 才放行；
+    无 target 重注册保留原 transport（修 dsh 被 clobber 回 tern）。"""
+
+    def test_target_change_refused_without_rebind(self):
+        self.call("init")
+        self.reg("tester", block=111)
+        with self.assertRaises(SystemExit) as cm:
+            self.call("register", "tester", "--block", "222")
+        self.assertNotEqual(cm.exception.code, 0)
+        row = self.sql("SELECT tern_block_id FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["tern_block_id"], 111)  # 未被覆盖
+
+    def test_target_change_allowed_with_rebind(self):
+        self.call("init")
+        self.reg("tester", block=111)
+        self.reg("tester", block=222, rebind=True)
+        row = self.sql("SELECT tern_block_id FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["tern_block_id"], 222)
+
+    def test_same_target_reregister_is_noop(self):
+        """幂等重注册（启动脚本每次跑同一行）不需要 --rebind。"""
+        self.call("init")
+        self.reg("tester", block=111)
+        self.call("register", "tester", "--block", "111")  # 同 target：不拒绝
+        row = self.sql("SELECT tern_block_id FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["tern_block_id"], 111)
+
+    def test_bind_unbound_agent_allowed(self):
+        """未绑定 → 首次绑定不是「变更已有 target」，无需 --rebind。"""
+        self.call("init")
+        self.reg("tester")  # 无 block
+        self.call("register", "tester", "--block", "111")
+        row = self.sql("SELECT tern_block_id FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["tern_block_id"], 111)
+
+    def test_hc_to_tern_switch_refused(self):
+        """跨 transport 换绑（hc→tern）同样是 target 变更。"""
+        self.call("init")
+        self.call("register", "tester", "--hc-target", "t7")
+        with self.assertRaises(SystemExit):
+            self.call("register", "tester", "--block", "111")
+        row = self.sql("SELECT transport,hc_target FROM agents WHERE name='tester'")[0]
+        self.assertEqual((row["transport"], row["hc_target"]), ("hc", "t7"))
+
+    def test_reregister_without_target_preserves_unknown_transport(self):
+        """dsh 等 relay 不认的 transport：无 target 重注册（改 kind 等）不得 clobber 回 tern。"""
+        self.call("init")
+        self.reg("ds")
+        self.sql("UPDATE agents SET transport='dsh' WHERE name='ds'")
+        self.call("register", "ds", "--kind", "dsh")  # 复现路径：改 kind 把 transport 洗回 tern
+        row = self.sql("SELECT transport FROM agents WHERE name='ds'")[0]
+        self.assertEqual(row["transport"], "dsh")
+
+
 class TestActivity(Base):
     """C：长任务不误杀；重绑重置状态。"""
 
@@ -462,7 +518,7 @@ class TestActivity(Base):
         self.call("init")
         self.reg("tester", block=111)
         self.call("status", "tester", "working")
-        self.reg("tester", block=222)  # 换 pane = 新会话
+        self.reg("tester", block=222, rebind=True)  # 换 pane = 新会话（显式重绑）
         row = self.sql("SELECT tern_block_id,state FROM agents WHERE name='tester'")[0]
         self.assertEqual(row["tern_block_id"], 222)
         self.assertEqual(row["state"], "idle")
@@ -484,7 +540,7 @@ class TestActivity(Base):
         conn = am.connect(self.ns("inbox", "tester", "--all"), register=False)
         with mock.patch.object(am.subprocess, "run", fake):
             self.assertEqual(am.deliver_one(conn, "tester"), "delivered")
-            self.reg("tester", block=222)  # 中途重绑
+            self.reg("tester", block=222, rebind=True)  # 中途重绑（显式确认）
             self.assertEqual(am.deliver_one(conn, "tester"), "delivered")
         conn.close()
         blocks = [c[2] for c in fake.sends()]

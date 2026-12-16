@@ -108,7 +108,7 @@ class TestSchemaAndRegister(Base):
     def test_rebinding_scoped_address_keeps_project(self):
         """重注册换绑不改地址：project 列保持。"""
         self.call("register", "itcr/dev-1", "--block", 111)
-        self.call("register", "itcr/dev-1", "--block", 222)
+        self.call("register", "itcr/dev-1", "--block", 222, "--rebind")
         rows = self.sql("SELECT name,project,tern_block_id FROM agents")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["project"], "itcr")
