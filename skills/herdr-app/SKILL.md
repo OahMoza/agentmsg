@@ -21,9 +21,9 @@ description: "在 Herdr app（herdr-app + herdr-core 的 hc）里用 agentmsg �
 
 - 地址从 `hc ls --json` / `herdr-app ls` 读：`t7`、名字、远程的 `machine/t7`。`$HC_TERMINAL_ID` 是**自己**的终端地址；app 的 `pane` id 不是 hc 目标。
 - 注册：`python agentmsg.py register dev-1 --kind claude --hc-target <地址>`。名字用岗位代号（`dev-1`/`qa-1`，角色即标签），`kind` 只记程序；寻址一律查 `agents` 注册表，地址不进话术。
-- **绑定只由编排方建立**：地址从 `hc ls --json` 取得后顺手注册，agent 不自探测；`register` 即换绑、state 重置 idle（方案 §5.6、§10.3）。
+- **绑定只由编排方建立**：地址从 `hc ls --json` 取得后顺手注册，agent 不自探测；显式 `register --rebind` 换绑后 state 重置 idle（方案 §5.6、§10.3；2026-12-16 起换绑须带 `--rebind`）。
 - 新开 agent：`hc run --bg --name <名字> --cwd <项目> -- <agent 程序> "首个任务"`——首任务放进 `run`，给正在启动的 agent `send` 可能丢。要让人在窗口里看见，才用 `herdr-app do tab.new --argv '["claude"]' --task "..."`。
-- 终端重启或换地址后，重新 `hc ls --json` 并 `register --hc-target` 重绑；旧地址不复用。
+- 终端重启或换地址后，重新 `hc ls --json` 并 `register --hc-target <新地址> --rebind` 重绑；旧地址不复用。
 
 完成判据：`agentmsg agents` 里每行 `transport=hc`，且 `hc_target` 能在 `hc ls --json` 里找到。
 
