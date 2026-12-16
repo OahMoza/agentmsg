@@ -252,5 +252,35 @@ class TestRelay(Base):
         self.assertEqual(self.statuses("a1"), ["delivered"])
 
 
+class TestRelayConcurrency(Base):
+    """research §5.6-4：N 线程、100 封消息、一个共享库，每封恰好一次 paste。"""
+
+    def test_exactly_once_at_scale(self):
+        import threading
+        self.reg("a1", block=111)
+        self.reg("a2", block=222)
+        for i in range(50):
+            self.send("human", "a1", f"m{i}")
+            self.send("human", "a2", f"m{i}")
+        fake = FakeTern()
+        start = threading.Barrier(10)
+
+        def worker():
+            ns = am.build().parse_args(["--db", str(self.db), "agents"])
+            conn = am.connect(ns, register=False)
+            start.wait()
+            for _ in range(60):  # 每线程多轮，覆盖 busy/被抢路径
+                am.relay_round(conn)
+            conn.close()
+
+        with mock.patch.object(am.subprocess, "run", fake):
+            ts = [threading.Thread(target=worker) for _ in range(10)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual(len(fake.pastes()), 100)  # 每封恰好一次，不多不少
+        st = self.sql("SELECT status, COUNT(*) n FROM messages GROUP BY status")
+        self.assertEqual({r["status"]: r["n"] for r in st}, {"delivered": 100})
+
+
 if __name__ == "__main__":
     unittest.main()
