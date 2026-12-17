@@ -23,14 +23,29 @@ import agentmsg_hc as ah
 
 
 class MockHc:
-    """只认 hc get / hc send 两条命令；其余一律视为不该发生的调用。"""
+    """只认 hc get / hc send 两条命令；其余一律视为不该发生的调用。
 
-    def __init__(self, status="idle", get_payload=None, get_exc=None, send_exc=None):
+    默认 payload 按真机 hc 0.1.23 `hc get` 的对象形态造（2026-12-17 SUMMARY-4c 抓包）：
+        {"status": {"app": "claude-code", "state": "idle"}}
+        {"status": {"kind": "permission", "msg": "trust this folder", "state": "blocked"}}
+    flat=True 退回 `hc ls`/旧版的扁平字符串形态（向后兼容路径，骗过旧 mock 的就是它）。"""
+
+    def __init__(self, status="idle", kind=None, flat=False, get_payload=None, get_exc=None, send_exc=None):
         self.status = status
+        self.kind = kind
+        self.flat = flat
         self.get_payload = get_payload
         self.get_exc = get_exc
         self.send_exc = send_exc
         self.calls = []
+
+    def _default_payload(self):
+        if self.flat:
+            return json.dumps({"status": self.status})
+        obj = {"app": "claude-code", "state": self.status}
+        if self.kind:
+            obj = {"kind": self.kind, "msg": "trust this folder", "state": self.status}
+        return json.dumps({"status": obj})
 
     def __call__(self, cmd, **kwargs):
         self.calls.append(cmd)
@@ -38,7 +53,7 @@ class MockHc:
             if self.get_exc is not None:
                 raise self.get_exc
             payload = (self.get_payload if self.get_payload is not None
-                       else json.dumps({"status": self.status}))
+                       else self._default_payload())
             return subprocess.CompletedProcess(cmd, 0, payload, "")
         if cmd[1] == "send":
             if self.send_exc is not None:
@@ -102,6 +117,29 @@ class TestHcTransport(unittest.TestCase):
                         '{"status":123}', '', None):
             with self.subTest(payload=payload):
                 self.assertIsNone(ah.agent_status(payload))
+
+    def test_status_parser_real_shape(self):
+        """真机 hc 0.1.23 `hc get` 对象形态（改前恒 None——hc 投递 100% 失效的根因）。"""
+        idle = json.dumps({"status": {"app": "claude-code", "state": "idle"}})
+        done = json.dumps({"status": {"app": "claude-code", "state": "done"}})
+        blocked = json.dumps({"status": {"kind": "permission", "msg": "trust this folder", "state": "blocked"}})
+        self.assertEqual(ah.agent_status(idle), "idle")
+        self.assertEqual(ah.agent_status(done), "done")
+        self.assertEqual(ah.agent_status(blocked), "blocked")
+
+    def test_unknown_dict_shape_failclosed(self):
+        """字段改名/多出新键/缺 state → fail-closed None，不抛异常。"""
+        for payload in ('{"status":{"app":"x"}}',              # 缺 state
+                        '{"status":{"state":null}}',
+                        '{"status":{"state":123}}',            # state 非字符串
+                        '{"status":{"app":"x","state":"idle","extra":1},"v":2}',  # 多新键但 state 合法 → 仍可用
+                        ):
+            with self.subTest(payload=payload):
+                r = ah.agent_status(payload)
+                self.assertIn(r, (None, "idle"))  # 绝不抛；合法 state 照读
+        self.assertIsNone(ah.agent_status('{"status":{"app":"x"}}'))
+        # 多出未知键但 state 合法：宽容读取（硬门只管 permission/blocked）
+        self.assertEqual(ah.agent_status('{"status":{"app":"x","state":"idle","extra":1},"v":2}'), "idle")
 
     def test_register_and_switch(self):
         # hc → tern → hc，每次重注册都只留一种绑定
@@ -192,6 +230,39 @@ class TestHcTransport(unittest.TestCase):
                     self.assertEqual(self.deliver(c, name, cli), "skipped")
                     self.assertEqual(cli.sends(), [])
                     self.assertEqual(self.msg_status(c, mid), "pending")
+                finally:
+                    c.close()
+
+    def test_flat_string_schema_still_works(self):
+        """hc ls/旧版扁平字符串形态向后兼容（真机 hc ls 的 status 就是扁平 "done"）。"""
+        c, mid = self.prepare("flat-agent")
+        cli = MockHc(status="done", flat=True)
+        try:
+            self.assertEqual(self.deliver(c, "flat-agent", cli), "delivered")
+        finally:
+            c.close()
+
+    def test_permission_hard_gate_explicit_reason(self):
+        """结构化审批信号是硬门：kind=permission 或 state=blocked → skip 且原因写明审批拦截。"""
+        cases = {
+            "kind-permission-idle": MockHc(status="idle", kind="permission"),  # state 再闲也拦
+            "blocked-permission": MockHc(status="blocked", kind="permission"),
+            "blocked-plain": MockHc(status="blocked"),
+        }
+        import io as _io
+        from contextlib import redirect_stderr
+        for label, cli in cases.items():
+            with self.subTest(case=label):
+                name = "gate-" + label
+                c, mid = self.prepare(name)
+                err = _io.StringIO()
+                try:
+                    with redirect_stderr(err):
+                        r = self.deliver(c, name, cli)
+                    self.assertEqual(r, "skipped")
+                    self.assertEqual(cli.sends(), [])  # 硬门：submit 都没发生
+                    self.assertEqual(self.msg_status(c, mid), "pending")
+                    self.assertIn("审批", err.getvalue())  # 原因是审批拦截，不是含糊的「未知」
                 finally:
                     c.close()
 

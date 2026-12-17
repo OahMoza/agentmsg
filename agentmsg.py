@@ -497,12 +497,12 @@ def deliver_one_hc(conn, name, target):
             print(f"skip: msg {row['id']} 暂缓——hc target={target} 正被别的投递进程占用，保持 pending", file=sys.stderr)
             return "skipped"
         try:
-            accepted = submit_notification(target, notify_text(row, conn_db_file(conn)))
+            accepted, reason = submit_notification(target, notify_text(row, conn_db_file(conn)))
         finally:
             release_lock(tfd)
         if not accepted:
             revert(conn, row["id"], row["claim_token"])
-            print(f"skip: msg {row['id']} 暂缓——hc 终端非 idle/done 或状态未知，保持 pending", file=sys.stderr)
+            print(f"skip: msg {row['id']} 暂缓——{reason}，保持 pending", file=sys.stderr)
             return "skipped"
         if finalize(conn, row["id"], row["claim_token"]):
             print(f"delivered: msg {row['id']} → {name} (hc target={target})")
