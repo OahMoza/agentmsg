@@ -47,15 +47,8 @@ CREATE TABLE IF NOT EXISTS agents(
   state TEXT,
   state_updated_at TEXT,
   project TEXT,
+  board_profile TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS tasks(
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  assigned_to TEXT,
-  state TEXT NOT NULL DEFAULT 'queued',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY,
@@ -89,39 +82,47 @@ CREATE TABLE IF NOT EXISTS status_log(
 CREATE INDEX IF NOT EXISTS idx_status_agent ON status_log(agent, created_at);
 """
 
-SCHEMA_VERSION = 1  # PRAGMA user_version；加列/加表时 +1 并在 _migrate 补一段迁移
+SCHEMA_VERSION = 2  # PRAGMA user_version；加列/加表时 +1 并在 _migrate 补一段迁移
 
 
 def _migrate(conn):
     """按 PRAGMA user_version 步进迁移；版本已是最新则直接返回（不再每次连接探测列）。
 
     v0 → v1：v2.x 时代逐个 ALTER 累加到 SCHEMA 全量列的补齐（旧库走这里，新库上面
-    executescript 已建成就全部命中、无操作）。"""
+    executescript 已建成就全部命中、无操作）。
+    v1 → v2：任务真相归 board（外部项目）——agentmsg 的 tasks 表退场；agents 加
+    board_profile（board 的 profile 名 ↔ agentmsg 地址的映射）。"""
     ver = conn.execute("PRAGMA user_version").fetchone()[0]
     if ver >= SCHEMA_VERSION:
         return
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
-    for col, ddl in (
-        ("state", "ALTER TABLE agents ADD COLUMN state TEXT"),
-        ("state_updated_at", "ALTER TABLE agents ADD COLUMN state_updated_at TEXT"),
-        ("hc_target", "ALTER TABLE agents ADD COLUMN hc_target TEXT"),
-        ("transport", "ALTER TABLE agents ADD COLUMN transport TEXT NOT NULL DEFAULT 'tern'"),
-        ("project", "ALTER TABLE agents ADD COLUMN project TEXT"),
-    ):
-        if col not in cols:
-            conn.execute(ddl)
-    mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
-    for col, ddl in (
-        ("delivered_at", "ALTER TABLE messages ADD COLUMN delivered_at TEXT"),
-        ("claimed_at", "ALTER TABLE messages ADD COLUMN claimed_at TEXT"),
-        ("claim_token", "ALTER TABLE messages ADD COLUMN claim_token TEXT"),
-        ("done_by", "ALTER TABLE messages ADD COLUMN done_by TEXT"),
-        ("sender_project", "ALTER TABLE messages ADD COLUMN sender_project TEXT"),
-        ("recipient_project", "ALTER TABLE messages ADD COLUMN recipient_project TEXT"),
-    ):
-        if col not in mcols:
-            conn.execute(ddl)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_rproject ON messages(recipient_project, recipient, status, id)")
+    if ver < 1:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+        for col, ddl in (
+            ("state", "ALTER TABLE agents ADD COLUMN state TEXT"),
+            ("state_updated_at", "ALTER TABLE agents ADD COLUMN state_updated_at TEXT"),
+            ("hc_target", "ALTER TABLE agents ADD COLUMN hc_target TEXT"),
+            ("transport", "ALTER TABLE agents ADD COLUMN transport TEXT NOT NULL DEFAULT 'tern'"),
+            ("project", "ALTER TABLE agents ADD COLUMN project TEXT"),
+        ):
+            if col not in cols:
+                conn.execute(ddl)
+        mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+        for col, ddl in (
+            ("delivered_at", "ALTER TABLE messages ADD COLUMN delivered_at TEXT"),
+            ("claimed_at", "ALTER TABLE messages ADD COLUMN claimed_at TEXT"),
+            ("claim_token", "ALTER TABLE messages ADD COLUMN claim_token TEXT"),
+            ("done_by", "ALTER TABLE messages ADD COLUMN done_by TEXT"),
+            ("sender_project", "ALTER TABLE messages ADD COLUMN sender_project TEXT"),
+            ("recipient_project", "ALTER TABLE messages ADD COLUMN recipient_project TEXT"),
+        ):
+            if col not in mcols:
+                conn.execute(ddl)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_rproject ON messages(recipient_project, recipient, status, id)")
+    if ver < 2:
+        acols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+        if "board_profile" not in acols:
+            conn.execute("ALTER TABLE agents ADD COLUMN board_profile TEXT")
+        conn.execute("DROP TABLE IF EXISTS tasks")  # 任务只看 board，agentmsg 不再有任务表
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
 
@@ -302,10 +303,10 @@ def cmd_wait(a):
 def cmd_agents(a):
     conn = connect(a)
     rows = conn.execute(
-        "SELECT name,kind,project,transport,tern_block_id,hc_target,state,state_updated_at,"
+        "SELECT name,kind,project,board_profile,transport,tern_block_id,hc_target,state,state_updated_at,"
         "(state_updated_at < datetime('now',?)) AS stale "
         "FROM agents ORDER BY name", (f"-{STALE_MINUTES} minutes",)).fetchall()
-    out(rows, ("name", "kind", "project", "transport", "tern_block_id", "hc_target", "state", "state_updated_at", "stale"), a.json)
+    out(rows, ("name", "kind", "project", "board_profile", "transport", "tern_block_id", "hc_target", "state", "state_updated_at", "stale"), a.json)
 
 def cmd_sweep(a):
     conn = connect(a)
@@ -317,31 +318,6 @@ def cmd_sweep(a):
         "AND state_updated_at < datetime('now',?)", (f"-{STALE_MINUTES} minutes",))
     conn.commit()
     print(f"ok: {cur.rowcount} 个超时 agent 判死置 offline（working 豁免，防误杀长任务）")
-
-def cmd_task_new(a):
-    conn = connect(a)
-    conn.execute("BEGIN IMMEDIATE")
-    cur = conn.execute("INSERT INTO tasks(title,assigned_to) VALUES(?,?)", (a.title, a.assign))
-    conn.commit()
-    print(f"ok: task {cur.lastrowid}: {a.title}" + (f" → {a.assign}" if a.assign else ""))
-
-def cmd_task_list(a):
-    conn = connect(a)
-    cond, params = "1=1", []
-    if a.state:
-        cond, params = "state=?", [a.state]
-    rows = conn.execute(f"SELECT id,title,assigned_to,state,created_at,updated_at FROM tasks WHERE {cond} ORDER BY id", params).fetchall()
-    out(rows, ("id", "title", "assigned_to", "state", "updated_at"), a.json)
-
-def cmd_task_set(a):
-    conn = connect(a)
-    conn.execute("BEGIN IMMEDIATE")
-    cur = conn.execute(
-        "UPDATE tasks SET state=?, assigned_to=COALESCE(?,assigned_to), updated_at=datetime('now') WHERE id=?",
-        (a.state, a.assign, a.id))
-    conn.commit()
-    print(f"ok: task {a.id} → {a.state}" if cur.rowcount else f"error: task {a.id} 不存在")
-    sys.exit(0 if cur.rowcount else 1)
 
 # 黑/白名单共用的判定窗口：只看 capture 尾部（输入框在屏底；scrollback 里可能有
 # 历史 prompt 残影——黑名单曾扫全屏，历史里一句话里带 `allow` 就永久 skip）。
@@ -952,8 +928,8 @@ def cmd_register(a):
     state = "idle" if changed else old["state"] or "idle"
     conn.execute("BEGIN IMMEDIATE")
     conn.execute(
-        "INSERT INTO agents(name,kind,tern_block_id,hc_target,transport,state,state_updated_at,project) "
-        "VALUES(?,?,?,?,?,?,datetime('now'),?) "
+        "INSERT INTO agents(name,kind,tern_block_id,hc_target,transport,state,state_updated_at,project,board_profile) "
+        "VALUES(?,?,?,?,?,?,datetime('now'),?,?) "
         "ON CONFLICT(name) DO UPDATE SET "
         "kind=COALESCE(excluded.kind,agents.kind),"
         "tern_block_id=excluded.tern_block_id,"
@@ -961,8 +937,10 @@ def cmd_register(a):
         "transport=excluded.transport,"
         "state=excluded.state,"
         "state_updated_at=datetime('now'),"
-        "project=COALESCE(excluded.project,agents.project)",
-        (name, a.kind, block, hc_target, transport, state, project))
+        "project=COALESCE(excluded.project,agents.project),"
+        "board_profile=COALESCE(excluded.board_profile,agents.board_profile)",
+        (name, a.kind, block, hc_target, transport, state, project,
+         getattr(a, "board_profile", None)))
     conn.commit()
     shown = hc_target if transport == "hc" else block
     print(f"ok: {name} (kind={a.kind} transport={transport} target={shown})")
@@ -1111,8 +1089,6 @@ def cmd_selfcheck(a):
         ("read",        ["read", "1"]),
         ("reply",       ["reply", "1", "got it"]),
         ("done",        ["done", "1", "--by", "alice"]),
-        ("task new",    ["task", "new", "demo task", "--assign", "bob"]),
-        ("task list",   ["task", "list"]),
         ("status",      ["status", "bob", "working", "selfcheck"]),
         ("log",         ["log"]),
         ("sweep",       ["sweep"]),
@@ -1151,6 +1127,7 @@ def build():
     q = s.add_parser("register"); q.add_argument("name"); q.add_argument("--kind"); q.add_argument("--block", type=int)
     q.add_argument("--project", default=argparse.SUPPRESS, help="scope 化注册：裸名注册为 project/name（也可用 AGENTMSG_PROJECT）")
     q.add_argument("--hc-target", help="herdr-core (hc) 的终端地址：t7 / name / machine/t7；切换绑定时清除 Tern block")
+    q.add_argument("--board-profile", dest="board_profile", help="board 的 profile 名（--as / BOARD_PROFILE），agentmsg 地址 ↔ board 身份的映射")
     q.add_argument("--rebind", action="store_true", help="显式确认重绑：变更已有 target 时必须带，防撞名静默改投")
     q.set_defaults(fn=cmd_register)
     q = s.add_parser("send"); q.add_argument("sender"); q.add_argument("to"); q.add_argument("body", nargs="?")
@@ -1171,10 +1148,6 @@ def build():
     s.add_parser("selfcheck").set_defaults(fn=cmd_selfcheck)
     s.add_parser("sweep").set_defaults(fn=cmd_sweep)
     q = s.add_parser("doctor"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_doctor)
-    t = s.add_parser("task"); tt = t.add_subparsers(dest="tcmd", required=True)
-    q = tt.add_parser("new"); q.add_argument("title"); q.add_argument("--assign"); q.set_defaults(fn=cmd_task_new)
-    q = tt.add_parser("list"); q.add_argument("--state"); q.add_argument("--json", action="store_true"); q.set_defaults(fn=cmd_task_list)
-    q = tt.add_parser("set"); q.add_argument("id", type=int); q.add_argument("state"); q.add_argument("--assign"); q.set_defaults(fn=cmd_task_set)
     q = s.add_parser("watch"); q.add_argument("name", nargs="?"); q.add_argument("--interval", type=float, default=5)
     q.add_argument("--all", action="store_true", help="单投递进程：一个进程服务所有 tern/hc agent（S1 推荐）")
     q.add_argument("--project", default=argparse.SUPPRESS)

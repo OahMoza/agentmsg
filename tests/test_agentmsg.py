@@ -696,6 +696,30 @@ class TestRebindProtection(Base):
         row = self.sql("SELECT transport FROM agents WHERE name='ds'")[0]
         self.assertEqual(row["transport"], "dsh")
 
+    def test_board_profile_set_and_preserved(self):
+        """register --board-profile 记 board 身份映射；重注册不带则保留，带了则更新。"""
+        self.call("init")
+        self.call("register", "tester", "--kind", "claude", "--board-profile", "julian/claude")
+        row = self.sql("SELECT board_profile FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["board_profile"], "julian/claude")
+        self.call("register", "tester", "--kind", "claude")  # 无 board-profile：保留
+        row = self.sql("SELECT board_profile FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["board_profile"], "julian/claude")
+        self.call("register", "tester", "--board-profile", "julian/dev-1")
+        row = self.sql("SELECT board_profile FROM agents WHERE name='tester'")[0]
+        self.assertEqual(row["board_profile"], "julian/dev-1")
+
+    def test_agents_json_includes_board_profile(self):
+        self.call("init")
+        self.call("register", "tester", "--kind", "claude", "--board-profile", "julian/claude")
+        o, _ = self.call("agents", "--json")
+        row = [r for r in json.loads(o) if r["name"] == "tester"][0]
+        self.assertEqual(row["board_profile"], "julian/claude")
+        self.reg("noboard")
+        o, _ = self.call("agents", "--json")
+        r2 = [r for r in json.loads(o) if r["name"] == "noboard"][0]
+        self.assertIsNone(r2["board_profile"])
+
 
 class TestActivity(Base):
     """C：长任务不误杀；重绑重置状态。"""
@@ -894,6 +918,33 @@ class TestMigration(Base):
         # 再连一次不重跑迁移（版本号已到；幂等）
         self.call("agents")
         self.assertEqual(self.sql("PRAGMA user_version")[0][0], am.SCHEMA_VERSION)
+
+    def test_v1_db_migrates_to_v2(self):
+        """v1 旧库：补 board_profile 列、删 tasks 表（任务归 board）并升到 v2。"""
+        self.call("init")
+        c = sqlite3.connect(self.db)
+        c.executescript("""
+        ALTER TABLE agents DROP COLUMN board_profile;
+        CREATE TABLE tasks(id INTEGER PRIMARY KEY, title TEXT NOT NULL, assigned_to TEXT,
+          state TEXT NOT NULL DEFAULT 'queued',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+        INSERT INTO tasks(title) VALUES('旧任务');
+        PRAGMA user_version = 1;
+        """)
+        c.commit()
+        c.close()
+        self.call("agents")
+        cols = {r["name"] for r in self.sql("PRAGMA table_info(agents)")}
+        self.assertIn("board_profile", cols)
+        tables = {r["name"] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertNotIn("tasks", tables)
+        self.assertEqual(self.sql("PRAGMA user_version")[0][0], am.SCHEMA_VERSION)
+
+    def test_task_command_is_gone(self):
+        """task 子命令已退场（任务真相归 board）。"""
+        with self.assertRaises(SystemExit):
+            self.ns("task", "list")
 
 
 class TestSqliteHardening(Base):

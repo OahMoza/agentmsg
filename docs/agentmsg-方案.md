@@ -8,6 +8,10 @@
 > 无 legacy 库时全机共享一个账本；取信通知改为自带绝对 `--db` 的完整命令，与 cwd 无关；
 > 新增单投递进程 `watch --all`（推荐）与 `doctor`。正文遗留的「按 cwd 分库」描述以本段为准；
 > 演进依据见 `docs/research-local-relay.md`。
+>
+> **2026-12-17 修订（schema v2）**：任务真相归外部项目 board——`tasks` 表与 `task` 子命令退场
+> （migration v2 删表）；`agents` 加 `board_profile` 列（board profile ↔ agentmsg 地址映射，
+> `register --board-profile`）。正文中 task 相关段落以本段为准。
 
 ---
 
@@ -55,9 +59,9 @@ graph LR
 4. **回执是可选层**——`send` 底座是数据报（§5.4）；`wait/reply/thread` 是按需建筑，不需要反馈就别建。
 5. **忙时注入 = 事故**——向 pane 打字前必须过安检：最小门 = `tern wait --until idle` 静默门（走输出流）+ 已知审批文案检查（对有审批框的 agent 生效）。两者都是启发式，不证明目标空闲、不在审批或安全；结果与完成以信箱回执为准（详见 `observation-discipline.md`）。
 
-本体词汇表 = §3 表结构 + §5.5 模式清单；SOP 时序展开 = 两个 skill 的黄金集（G1–G10）。名词归本体，动词归时序——文档按此分工，不互相复述。
+本体词汇表 = §3 表结构 + §5.5 模式清单；SOP 时序展开 = 两个 skill 的黄金集（G1–G9）。名词归本体，动词归时序——文档按此分工，不互相复述。
 
-## 3. 表结构（4 张表）
+## 3. 表结构（3 张表）
 
 ```sql
 -- 智能体基本信息 + 当前状态 + pane 绑定（tag 寻址的核心：名字 → tern_block_id）
@@ -71,15 +75,7 @@ CREATE TABLE agents(
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- 任务表：谁在干什么
-CREATE TABLE tasks(
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  assigned_to TEXT,
-  state TEXT NOT NULL DEFAULT 'queued',  -- queued|running|blocked|done|failed
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
+-- tasks 表已退场（schema v2）：任务真相归外部项目 board，agentmsg 不再存任务。
 
 -- 队列 + 历史一体：status 是队列位置，行本身就是历史记录
 CREATE TABLE messages(
@@ -113,7 +109,7 @@ CREATE TABLE status_log(
 - 大内容（diff/日志）一律 `--file` 存附件，DB 只留路径，防 blob 膨胀；
 - `.agent-mail/` 加入 `.gitignore`（运行时状态，block id 每会话都变）。
 
-**命名约定（角色即标签，零代码）**：注册名直接用岗位代号——`dev-1`、`dev-2`、`qa-1`、`hrbp-1`。角色与程序类型正交：`name` 记岗位（收发地址、task `--assign`、话术寻址都用它），`kind` 只记 pane 里跑的程序（omp/claude…）；同一角色换程序 = 重注册换绑（state 重置，§10.3）。角色寻址仍走注册表（§5.6）：话术写 `dev-1`，pane 位置与 harness 查 `agents`。"按角色池派活"（派给任意空闲 qa）暂不做——常规化后再加 `--role` 过滤。
+**命名约定（角色即标签，零代码）**：注册名直接用岗位代号——`dev-1`、`dev-2`、`qa-1`、`hrbp-1`。角色与程序类型正交：`name` 记岗位（收发地址、话术寻址都用它），`kind` 只记 pane 里跑的程序（omp/claude…）；同一角色换程序 = 重注册换绑（state 重置，§10.3）。角色寻址仍走注册表（§5.6）：话术写 `dev-1`，pane 位置与 harness 查 `agents`。"按角色池派活"（派给任意空闲 qa）暂不做——常规化后再加 `--role` 过滤。
 
 ## 4. CLI 参考（`agentmsg.py`）
 
@@ -121,7 +117,7 @@ CREATE TABLE status_log(
 python agentmsg.py [--db PATH] <子命令>      # 默认 db：定位器解析（见文首修订与 agentmsg doctor）
 
 init                                        # 进新项目第一步（建库+WAL，幂等）
-register NAME [--kind K] [--block ID]       # 注册/更新，register 即心跳
+register NAME [--kind K] [--block ID] [--board-profile P]   # 注册/更新，register 即心跳；--board-profile 记 board 身份映射
 agents [--json]                             # 路由表：名字→pane，含 state + stale 标记
 
 send FROM TO [BODY] [--kind note] [--thread T] [--subject S] [--file F]
@@ -137,7 +133,6 @@ wait TO --expect N --after-id ID [--kind K] [--timeout 60] [--json]
 status AGENT STATE [DETAIL]                 # 状态跃迁：写 status_log + 刷 agents 心跳
 log [AGENT] [--days 30] [--json]            # 查状态流水
 sweep                                       # 把超租约(15分钟)的 agent 判死置 offline
-task new TITLE [--assign NAME] | task list [--state S] | task set ID STATE [--assign NAME]
 
 watch NAME [--interval 5] [--once]          # 投递器：常驻轮询 或 --once 适合 cron
 ```
@@ -209,9 +204,8 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 | fan-in 栅栏 | 多源回信合并后再决策 | `wait --expect N --kind reply --after-id` | §5.3，G9 |
 | 树形递归 | 树状逐级下传、逐级汇合 | 屏障逐层复用，thread 隔离 | 本节 |
 | 水位线异步消费 | 收发双方时间解耦，闲时补读 | 持久化收件箱 + `--after-id` / `inbox` | 本节 |
-| task 派单 | 系统级任务台账，状态可查 | `task new --assign` + 通知叫醒 + `task set done` | G10 |
 
-不支持且暂不做（触发条件到了再建）：**主题广播**（一条消息 N 订阅者，现用循环 send）；**系统级 DAG 汇合**（task 表无父子链接，汇合靠各节点 `wait --expect` 编排；树深且动态再加 `parent_task_id`）。
+不支持且暂不做（触发条件到了再建）：**主题广播**（一条消息 N 订阅者，现用循环 send）；**系统级 DAG 汇合**（任务与依赖归 board 的 tasks，agentmsg 不做任务表；汇合靠各节点 `wait --expect` 编排）。
 
 ### 5.6 派活话术（模式声明层，无脚本名）
 
@@ -240,7 +234,6 @@ agentmsg send dev tester "部署完成，通知而已" --kind notify   # kind �
 | 水位线异步 | 同请求-回执，加："我什么时候看不重要，信不会丢。"（主控侧：send 后记 msg id，干完自己的活再 `--after-id` 补读） |
 | fan-in 栅栏 | 同请求-回执，加："本轮共 N 人，只回一次。" |
 | 树形节点 | "你是本分支节点：把任务分派给 <D>、<E>（各自独立消息），等齐他们的回信后汇总，回信到本消息。你只对你的直接孩子负责。" |
-| task 派单 | "分派 task <id>（task list 可查）。完成后把 task 标记 done，并回信本消息一句话结果。" |
 
 配套主控动作不变：send 后记水位线、`wait --after-id` 收口、投递前静默门/安检（§10.2）。
 

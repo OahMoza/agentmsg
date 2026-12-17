@@ -107,6 +107,7 @@ python agentmsg.py doctor                            # 确认账本落点
 - **绑定只由编排方建立**：拿到 target 后顺手 `register`，agent 不自探测。
 - 名字用岗位代号（`dev-1` / `qa-1`），`kind` 只记程序；寻址一律查 `agents` 注册表，target / block id 不进话术。
 - **换绑必须显式 `--rebind`**：名字已绑别的 target 时 register 默认拒绝（防撞名静默改投）；换了新 target 加 `--rebind`，首次注册与同 target 重跑不加。
+- **board 身份映射**：`register <名字> ... --board-profile <profile>` 记下 board 的 profile 名（`--as` / `BOARD_PROFILE`）；桥据此把 board 任务路由到本机 agent。不写留空。
 - 完成判据：`agentmsg agents` 里 `transport` 对得上，且 target 能在工具清单（`tern ls --json` / `hc ls --json`）里找到。
 
 ### 2. 投递：watcher 的闸门
@@ -133,8 +134,8 @@ watcher 每轮做同一件事：**原子认领一封 pending → 过状态门 �
 
 ### 4. 边界
 
-- 消息不是任务授权：信箱消息、`task` 与 `status`/`log` 只是协调记录。
-- **何时用谁**：人机看板与任务队列归外部项目 board（channels/threads/tasks：claim/租约/验收，人要看得见）；agentmsg 只做本机 agent 之间的通信与投递。需要人可见、跨机或长期跟踪的活儿去 board；本机 agent 之间的派活、回信、叫醒用 agentmsg。两边的 task 不要各建一份，工作项以 board 为准。
+- 消息不是任务授权：信箱消息与 `status`/`log` 只是协调记录（工作项/任务在 board）。
+- **何时用谁**：人机看板与任务队列归外部项目 board（channels/threads/tasks：claim/租约/验收，人要看得见）；agentmsg 只做本机 agent 之间的通信与投递。需要人可见、跨机或长期跟踪的活儿去 board；本机 agent 之间的派活、回信、叫醒用 agentmsg。agentmsg 已无 tasks 表，工作项只在 board。
 - 超时/失败 ≠ 未送达；投递成功 ≠ 已处理；状态检查不是 OS 级权限隔离。
 - 绑定易碎：终端换 target（pane 换 block）后重绑；旧 target 不复用。
 - 完整清单：`docs/deliver-adapter-spec.md` §8。
@@ -266,16 +267,4 @@ tern send <blockA> keys enter
 tern send <blockB> paste "有新消息：#<idB>，请查收信箱，按信里说的做"
 tern send <blockB> keys enter
 python agentmsg.py wait <我> --expect 2 --after-id <最后发出的msg id> --timeout 300   # 双回信齐了才返回
-```
-
-### G10 task 派单三件套（task new → 通知 → done）
-
-```bash
-# ⚠ 实测：task new --assign 只插行不通知，必须配一条信箱消息把 agent 叫醒
-python agentmsg.py task new "任务描述" --assign <agent>
-python agentmsg.py send <我> <agent> "分派 task <id>（task list 可查）。完成后把 task 标记 done，并回信本消息一句话结果。"
-tern send <block> paste "有新消息：#<msgid>，请查收信箱，按信里说的做"
-tern send <block> keys enter
-python agentmsg.py wait <我> --after-id <msgid> --timeout 300
-python agentmsg.py task list        # state=done + 产物文件在，才算闭环
 ```
