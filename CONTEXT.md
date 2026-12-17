@@ -10,6 +10,7 @@
 | transport | 把固定通知物理投进收件 agent 所在位置的通道。**只做两件事：查目标状态 + 提交通知**；账本、状态机、认领/租约/fencing/回退、`notify_text()` 全归 `agentmsg.py` | `agents.transport` |
 | binding | 收件人与某 transport 目标句柄的绑定。`--block` 与 `--hc-target` 互斥；重注册即换绑并重置 `state=idle` | `register` |
 | watcher（投递进程） | 本机唯一常驻、周期调用 `deliver_one()` 认领并投递的进程；逐封投递，不持有任务真相。同义：投递进程、relay；统一主词用 `watcher` | `watch --all` |
+| 调度者（dispatcher） | board ↔ 本机 agent 的桥：领 board task → 按 `agents.board_profile` 找到对应 agentmsg 地址 → `agentmsg send` 派活（四要素）→ 等回信（`wait`/`inbox`）→ 写回 board（`vb reply` + `vb tasks complete`）。可以是人、AI 或脚本；是编排方里「派任务收结果」的那一段，不是 agentmsg 组件，也不占固定 agent 身份 | 角色约定；skill「信箱协议」§4 |
 | 状态门 | 投递前「目标能否接受新输入」的闸门；每 transport 一套判据（tern = 静默门 + 黑名单 + 白名单，启发式；hc = OSC 7501 `status` ∈ `idle`/`done`）。状态未知即 fail-closed | `deliver_one()` / 适配器 |
 | notify_text | 固定两行通知：只含 msg ID 与取信指引，不含正文/主题/发件人 | `agentmsg.py` |
 | fail-closed | 状态未知、坏 JSON、超时或不可达 → 不投递，保持 `pending` | 各适配器 |
