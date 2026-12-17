@@ -60,6 +60,13 @@ WantedBy=default.target
 
 `systemctl --user enable --now agentmsg-relay`。崩溃滞留的认领由租约过期回收（relay 每分钟顺手做），pending 不丢。
 
+**窗口上下文前提（既有约束，tern wait/capture/process 全部遵守，缺一不可投）**：tern 每条命令只作用于**一个窗口**内的会话，解析顺序为 `--window KEY` > 包含 `$TERN_PANE` 的窗口 > `$TERN_WINDOW_KEY` 指定窗口 > **第一个窗口**（见 `tern capture --help`；第一窗口的键为空）。relay 若从 systemd 或任何非 pane 环境启动、没有 `TERN_PANE`/`TERN_WINDOW_KEY` 上下文，而业务 pane 不在第一窗口，则所有 tern 调用对它不可见——capture 报 `no block is called '<id>'`（实测 tern 0.9.50，daemon 可达、仅窗口错位）、进程证据查无此块，**全部收件人每轮失败、消息永远 pending**。这不是本轮 process 证据引入的新前提：`wait`/`capture` 从最初就在投递链上，同一解析规则。处置（任选其一）：
+
+- 在**与业务 pane 同窗口**的某个 pane 里启动 `watch --all`（继承 `TERN_PANE`）；或
+- systemd unit 里加 `Environment=TERN_WINDOW_KEY=<窗口键>`（键用 `tern inspect` 查，如 `window 2`；第一窗口键为空字符串）。
+
+排查：`doctor` **看不出来**这一点——它不探测各 block 的实时可见性。在 relay 实际运行的环境里执行 `tern capture <某个收件人 block>`：报 `no block` = 窗口上下文错位；有输出（哪怕 0 字节，omp 原生形态）= 可见。relay stderr 里全员 `投递出错`/`no block` 是最直接的信号。
+
 投递互斥（flock 内核级锁，进程死亡含 kill -9 即释放，无残留锁概念）：
 
 - `relay.lock`（账本同级）：relay 单例；`watch-<name>.lock`（账本同级）：每个收件人一把。relay 每轮先抢收件人锁再投——per-agent fallback 持有时 relay 跳过该收件人，**两者永不同时对同一目标投递**。

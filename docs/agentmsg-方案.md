@@ -128,8 +128,10 @@ inbox AGENT [--all] [--json]                # 收件箱（默认看未消费 pen
 read ID [--json]                            # 全文 + 标记 read
 reply ID BODY                               # 自动继承 thread，回给原发送者
 done ID --by AGENT                          # 标记完成；AGENT 必须是该消息的收件人
-wait TO --expect N --after-id ID [--kind K] [--timeout 600] [--json]
-                                            # 栅栏：阻塞到 N 封到达；超时 exit 124
+wait TO --expect N --after-id ID [--kind K] [--timeout 60] [--json]
+                                            # 栅栏：阻塞到 N 封到达；超时 exit 124。
+                                            # timeout 须显著低于 harness 工具上限（claude Bash 上限 600s，
+                                            # 同点触发的 124 与真超时不可区分）；要长等就循环多次
 status AGENT STATE [DETAIL]                 # 状态跃迁：写 status_log + 刷 agents 心跳
 log [AGENT] [--days 30] [--json]            # 查状态流水
 sweep                                       # 把超租约(15分钟)的 agent 判死置 offline
@@ -169,7 +171,7 @@ agentmsg reply <收到的msg id> "接口OK，测试报告见附件" --file repor
 ```bash
 agentmsg send human coder   "实现登录接口"    # msg 1
 agentmsg send human reviewer "review abc"    # msg 2
-agentmsg wait human --expect 2 --kind reply --after-id 2 --timeout 600 --json
+agentmsg wait human --expect 2 --kind reply --after-id 2 --timeout 60 --json  # 长等循环多次，勿一次 600s（理由同上）
 # 齐了 → 一次性拿到两封 JSON → 主控合并思考 → 产物分投各 agent（thread 不断链）
 ```
 
