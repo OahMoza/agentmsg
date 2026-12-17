@@ -447,10 +447,17 @@ def deliver_one(conn, name):
                              "--timeout", str(WAIT_QUIET_TIMEOUT_S)],
                             capture_output=True, text=True,
                             timeout=WAIT_QUIET_TIMEOUT_S + 5)
-        if wr.returncode != 0:
+        if wr.returncode == 124:
+            # 真超时：输出未静默，agent 在干活——保持 pending 下轮再试
             revert(conn, row["id"], row["claim_token"])
-            print(f"skip: msg {row['id']} 暂缓——pane 输出未静默（疑似忙，wait_exit={wr.returncode}），保持 pending", file=sys.stderr)
+            print(f"skip: msg {row['id']} 暂缓——pane 输出未静默（疑似忙，wait_exit=124），保持 pending", file=sys.stderr)
             return "skipped"
+        if wr.returncode != 0:
+            # 其它非 0（实测 exit 1 + `no block is called`）：block 不存在——pane 已死或换 id。
+            # 与「忙」完全不同的处境：等再久也不会好，必须重绑。按 unbound 模式交由调用方
+            # 在状态跃迁时 warn（不在这里逐轮刷屏），消息保持 pending 不丢。
+            revert(conn, row["id"], row["claim_token"])
+            return "dead"
         if pane_unsafe(capture(ag["tern_block_id"])):  # B：先安检再打字（审批框文案）
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——pane 疑似在等审批/提问，保持 pending 稍后重试", file=sys.stderr)
@@ -644,8 +651,14 @@ def cmd_relay(a):
         while True:
             statuses = relay_round(conn)
             for n, st in statuses.items():
-                if st == "unbound" and last.get(n) != "unbound":
-                    print(f"warn: {n} 未绑定有效 Tern block / hc 终端地址，暂不投递", file=sys.stderr)
+                if st != last.get(n):  # 状态跃迁才 warn，不逐轮刷屏
+                    if st == "unbound":
+                        print(f"warn: {n} 未绑定有效 Tern block / hc 终端地址，暂不投递", file=sys.stderr)
+                    elif st == "dead":
+                        blk = conn.execute("SELECT tern_block_id FROM agents WHERE name=?", (n,)).fetchone()
+                        blk = blk["tern_block_id"] if blk else "?"
+                        print(f"warn: {n} 的 pane 不存在（block {blk} 已死或换 id），投递暂停——"
+                              f"确认后用 register {n} --block <新id> --rebind 重绑", file=sys.stderr)
                 last[n] = st
             if time.time() - last_recover > 60:  # 其他投递进程崩溃滞留的认领，每分钟过期回收一次
                 recover_claims(conn)
@@ -682,6 +695,9 @@ def cmd_watch(a):
             st = deliver_one(conn, a.name)
             if st == "unbound":
                 print(f"warn: {a.name} 未绑定有效 Tern block / hc 终端地址，暂不投递", file=sys.stderr)
+            if st == "dead":
+                print(f"warn: {a.name} 的 pane 不存在（block 已死或换 id）——"
+                      f"确认后用 register {a.name} --block <新id> --rebind 重绑", file=sys.stderr)
             if st == "delivered" or (once and st == "busy"):
                 continue
             if once:

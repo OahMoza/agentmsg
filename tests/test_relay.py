@@ -263,6 +263,44 @@ class TestRelay(Base):
         conn.close()
         self.assertFalse(am.revert(conn, 1, "tok"))  # 不抛即通过
 
+    def test_dead_block_distinguished_from_busy(self):
+        """exit 124 = 真超时（忙）；exit 1 等其它非 0 = block 不存在（死 pane）。
+        两者必须走不同分支：忙 skip 措辞「疑似忙」，死走 dead 且日志带重绑提示。"""
+        self.reg("a1", block=111)
+        self.reg("a2", block=222)
+        self.send("human", "a1")
+        self.send("human", "a2")
+
+        class MixedTern(FakeTern):
+            """111 死（exit 1 + no block is called），222 忙（exit 124 超时）。"""
+            def __call__(self, cmd, check=True, timeout=15, capture_output=True, text=True):
+                if cmd[1] == "wait" and cmd[2] == "111":
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="tern wait: no block is called 111")
+                if cmd[1] == "wait" and cmd[2] == "222":
+                    return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="")
+                return super().__call__(cmd, check=check, timeout=timeout, capture_output=capture_output, text=text)
+
+        with mock.patch.object(am.subprocess, "run", MixedTern()):
+            # relay_round 层：dead 与 skipped 是不同的状态值
+            ns = am.build().parse_args(["--db", str(self.db), "agents"])
+            conn = am.connect(ns, register=False)
+            try:
+                r = am.relay_round(conn)
+            finally:
+                conn.close()
+        self.assertEqual(r["a1"], "dead")       # 死 ≠ 忙
+        self.assertEqual(r["a2"], "skipped")    # 忙仍是 skipped
+        self.assertNotEqual(r["a1"], r["a2"])
+        # cmd_relay 层（watch --all --once）：跃迁 warn 带重绑提示
+        with mock.patch.object(am.subprocess, "run", MixedTern()):
+            _, e = self.call("watch", "--all", "--once")
+        self.assertIn("重绑", e)                # 死 pane 日志必须教人怎么救
+        self.assertIn("111", e)
+        self.assertIn("--rebind", e)
+        self.assertIn("疑似忙", e)              # 忙的措辞不变，两者文案不同
+        self.assertEqual(self.statuses("a1"), ["pending"])  # 都不丢信
+        self.assertEqual(self.statuses("a2"), ["pending"])
+
     def test_unbound_agent_warns_without_crash(self):
         """未绑定 pane 的 agent：warn 但不影响他人，消息保持 pending。"""
         self.reg("a1")  # 无 block
