@@ -63,13 +63,46 @@ agentmsg register dev-2 --kind claude --hc-target <hc target>
 
 ## 4. 起 relay（投递进程）
 
+**常驻 + 开机自启（推荐，systemd user unit）**
+
+写 `~/.config/systemd/user/agentmsg-relay.service`（`<repo>` 换成本机仓库的绝对路径，`<key>` 填业务 pane 所在的 tern 窗口键；没有 tern 就把 Environment=TERN_WINDOW_KEY 那行删掉）：
+
+```ini
+[Unit]
+Description=agentmsg relay (watch --all)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=<repo>
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TERN_WINDOW_KEY=<key>
+ExecStart=/usr/bin/python3 -u <repo>/agentmsg.py watch --all --interval 3
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now agentmsg-relay.service
+systemctl --user status agentmsg-relay.service     # active (running) 即好
+loginctl enable-linger "$USER"                      # 开机就起、不等登录（不开就只在登录后起）
+```
+
+改完代码 `systemctl --user restart agentmsg-relay.service` 让新代码生效。
+
+**临时前台（调试用）**
+
 ```bash
 TERN_WINDOW_KEY=<key> python3 -u <repo>/agentmsg.py watch --all --interval 3
 ```
 
 - `TERN_WINDOW_KEY` 填业务 pane 所在的 tern 窗口键（`tern inspect` 里看；第一个窗口键为空）。
-- 要常驻就 `setsid nohup ... >> ~/.agentmsg/relay.log 2>&1 &`。
-- 已有 relay 时再起会被 `relay.lock` 拒——**整个世界只跑一个 relay**，这是对的。
+- **整个世界只跑一个 relay**（`relay.lock` 互斥）：systemd 已经起着时，手动 `setsid nohup ...` 会被拒——先 `systemctl --user stop agentmsg-relay.service` 再前台起。
 
 ## 5. 装 skill
 
@@ -92,6 +125,7 @@ vb whoami
 ```bash
 agentmsg doctor                     # 落点 / queue / locks 正常
 agentmsg selfcheck                  # 临时库跑一遍完整命令链：selfcheck: OK
+systemctl --user is-active agentmsg-relay.service   # active（常驻 relay 在跑）
 agentmsg send <我> <worker> "测试：收到回 ok"
 agentmsg inbox <worker>             # 看 status 变 delivered
 ```
