@@ -62,6 +62,7 @@ watcher 每轮做同一件事：**原子认领一封 pending → 过状态门 �
 ### 4. 边界
 
 - 消息不是任务授权：信箱消息、`task` 与 `status`/`log` 只是协调记录。
+- **何时用谁**：人机看板与任务队列归外部项目 board（channels/threads/tasks：claim/租约/验收，人要看得见）；agentmsg 只做本机 agent 之间的通信与投递。需要人可见、跨机或长期跟踪的活儿去 board；本机 agent 之间的派活、回信、叫醒用 agentmsg。两边的 task 不要各建一份，工作项以 board 为准。
 - 超时/失败 ≠ 未送达；投递成功 ≠ 已处理；状态检查不是 OS 级权限隔离。
 - 绑定易碎：终端换 target（pane 换 block）后重绑；旧 target 不复用。
 - 完整清单：`docs/deliver-adapter-spec.md` §8。

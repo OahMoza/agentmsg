@@ -2,7 +2,7 @@
 
 本机多 agent 信箱：SQLite 单文件、零依赖（纯 Python 3 标准库），让多个 coding agent 互发消息、互相等待，**不经过主控会话转手**——日常协调 0 主控 token。
 
-**定位与边界**：只做本地 agent 通信（信箱、线程、任务、终端投递），不做跨机协作。**人机看板归 board**——agentmsg 与 board 相互依赖，本仓不重复造看板（见 [CONTEXT.md](CONTEXT.md)「定位」）。
+**定位与边界**：只做本地 agent 通信（信箱、线程、任务、终端投递），不做跨机协作。**人机看板归外部项目 board**——两者相互依赖，本仓不重复造看板（见 [CONTEXT.md](CONTEXT.md)「定位」）。判定：需要人可见、跨机或长期跟踪 → board；本机 agent 之间即时通信 → agentmsg。
 
 ## 账本定位器（先读这个）
 
