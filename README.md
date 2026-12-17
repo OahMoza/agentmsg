@@ -38,7 +38,7 @@ scope 寻址（可选）：地址可以是 `project/name`，如 `itcr/dev-1`。�
 投递进程（推荐单进程 relay，一个进程服务所有 agent）：
 
 ```bash
-python agentmsg.py watch --all           # 常驻：轮询所有 tern/hc 收件人，5s 间隔
+python3 -u agentmsg.py watch --all       # 常驻：轮询所有 tern/hc 收件人，5s 间隔（-u 无缓冲：管道/tee 下 delivered 证据即时落盘）
 python agentmsg.py watch --all --once    # 抽干可投队列即退出，适合 cron
 python agentmsg.py watch tester          # fallback：只服务单个 agent 的旧形态
 ```
@@ -51,7 +51,7 @@ relay 常驻部署示例（systemd user unit，崩溃自启）：
 Description=agentmsg relay
 
 [Service]
-ExecStart=/usr/bin/python3 /path/to/agentmsg.py watch --all
+ExecStart=/usr/bin/python3 -u /path/to/agentmsg.py watch --all
 Restart=on-failure
 
 [Install]

@@ -504,7 +504,7 @@ def deliver_one(conn, name):
         finally:
             release_lock(tfd)
         if finalize(conn, row["id"], row["claim_token"]):
-            print(f"delivered: msg {row['id']} → {name} (block {ag['tern_block_id']})")
+            print(f"delivered: msg {row['id']} → {name} (block {ag['tern_block_id']})", flush=True)  # 管道下块缓冲，kill 会丢证据
             return "delivered"
         return "busy"  # 租约被回收：别动，等新一轮
     except Exception as e:
@@ -543,7 +543,7 @@ def deliver_one_hc(conn, name, target):
             print(f"skip: msg {row['id']} 暂缓——{reason}，保持 pending", file=sys.stderr)
             return "skipped"
         if finalize(conn, row["id"], row["claim_token"]):
-            print(f"delivered: msg {row['id']} → {name} (hc target={target})")
+            print(f"delivered: msg {row['id']} → {name} (hc target={target})", flush=True)
             return "delivered"
         return "busy"
     except Exception as e:
@@ -674,9 +674,13 @@ def cmd_relay(a):
     lockpath = db_path(a).parent / "relay.lock"
     lockfd = acquire_lock(lockpath)
     if lockfd is None:
+        if getattr(a, "once", False):
+            # cron 场景的 --once：常驻 relay 正在投等于「本轮有人管」，不是失败——exit 0 不污染 cron 告警
+            print(f"skip: 另一个 relay 正在投递（持锁 pid 见 {lockpath}），--once 直接退出", file=sys.stderr)
+            sys.exit(0)
         die(f"另一个 relay 正在投递（持锁 pid 见 {lockpath}；pgrep -af 'watch --all' 核实）")
     last = {}  # 每 agent 上次状态：unbound 只在状态跃迁时 warn 一次，不刷屏
-    print(f"relaying all agents，每 {a.interval}s 一轮，Ctrl-C 退出")
+    print(f"relaying all agents，每 {a.interval}s 一轮，Ctrl-C 退出", flush=True)
     last_recover = time.time()
     try:
         while True:
@@ -734,7 +738,7 @@ def cmd_watch(a):
             if once:
                 return  # empty/unbound/skipped/failed 都停：留给下一次 cron/常驻实例
             time.sleep(a.interval)
-    print(f"watching {a.name}，每 {a.interval}s 查一次，Ctrl-C 退出")
+    print(f"watching {a.name}，每 {a.interval}s 查一次，Ctrl-C 退出", flush=True)
     try:
         loop(a.once)
     except KeyboardInterrupt:
@@ -896,9 +900,12 @@ def cmd_send(a):
     need_agent(conn, sender, "发件人")
     need_agent(conn, to, "收件人")
     r = conn.execute(
-        "SELECT state, (state_updated_at < datetime('now',?)) AS stale FROM agents WHERE name=?",
+        "SELECT state, tern_block_id, hc_target, (state_updated_at < datetime('now',?)) AS stale "
+        "FROM agents WHERE name=?",
         (f"-{STALE_MINUTES} minutes", to)).fetchone()
-    if r and r["stale"] and r["state"] != "offline":
+    # 只对有投递 target 的收件人告警：纯控制身份（soakctl 类）不自报状态，
+    # 租约过期是必然事件，告警是纯噪音（SUMMARY-4b）
+    if r and r["stale"] and r["state"] != "offline" and (r["tern_block_id"] or r["hc_target"]):
         print(f"warn: {to} 状态 {r['state']} 已超 {STALE_MINUTES} 分钟未更新，可能已死——先 sweep 或等它自证", file=sys.stderr)
     body = a.body if a.body is not None else sys.stdin.read()
     thread = a.thread or f"t{secrets.token_hex(3)}"

@@ -165,7 +165,7 @@ class TestRelay(Base):
         self.assertIsNotNone(fd)
         try:
             with self.assertRaises(SystemExit) as cm:
-                self.call("watch", "--all", "--once")
+                self.call("watch", "--all")  # 常驻模式：锁冲突是真配置错误，非 0 退出
             self.assertNotEqual(cm.exception.code, 0)
         finally:
             am.release_lock(fd)
@@ -300,6 +300,19 @@ class TestRelay(Base):
         self.assertIn("疑似忙", e)              # 忙的措辞不变，两者文案不同
         self.assertEqual(self.statuses("a1"), ["pending"])  # 都不丢信
         self.assertEqual(self.statuses("a2"), ["pending"])
+
+    def test_once_lock_contention_exits_zero(self):
+        """cron 场景的 --once：常驻 relay 正在投不是失败——exit 0 + 一句说明，不污染 cron 误报。
+        常驻模式（非 --once）保持非 0 退出（真配置冲突）。"""
+        self.reg("a1", block=111)
+        self.call("init")
+        fd = am.acquire_lock(self.db.parent / "relay.lock")
+        self.assertIsNotNone(fd)
+        try:
+            o, err = self.call("watch", "--all", "--once")  # 不 raise 即 exit 0（call 对非 0 会抛）
+            self.assertIn("另一个 relay", err)
+        finally:
+            am.release_lock(fd)
 
     def test_unbound_agent_warns_without_crash(self):
         """未绑定 pane 的 agent：warn 但不影响他人，消息保持 pending。"""

@@ -405,6 +405,27 @@ class TestTernSafety(Base):
             self.assertFalse(am.pane_unsafe(t), t)
 
 
+class TestStaleWarning(Base):
+    """send 的 stale 告警只对「有投递 target 的收件人」——纯控制身份（soakctl 类）
+    不参与 state 租约判定，否则每条命令报假警（SUMMARY-4b）。"""
+
+    def test_targetless_recipient_no_stale_warning(self):
+        self.call("init")
+        self.reg("dev")
+        self.reg("soakctl")  # 无 target 的控制器
+        self.sql("UPDATE agents SET state='idle', state_updated_at=datetime('now','-20 minutes')")
+        _, err = self.call("send", "dev", "soakctl", "x")
+        self.assertNotIn("已超", err)
+
+    def test_bound_recipient_still_warns(self):
+        self.call("init")
+        self.reg("dev")
+        self.reg("tester", block=111)  # 有 target
+        self.sql("UPDATE agents SET state='idle', state_updated_at=datetime('now','-20 minutes')")
+        _, err = self.call("send", "dev", "tester", "x")
+        self.assertIn("已超", err)  # 真受众的告警保留
+
+
 class TestPaneInputWhitelist(Base):
     """B2 正向白名单（soak 4a 结论：黑名单词表被中性审批框绕过，whiptail 无人值守被回车批准）。
     真机样本裁剪自 /tmp/agentmsg-soak-20261217 的三份 capture 尾部 + whiptail 审批屏。"""
