@@ -137,6 +137,7 @@ watcher 每轮做同一件事：**原子认领一封 pending → 过状态门 �
 - 消息不是任务授权：信箱消息与 `status`/`log` 只是协调记录（工作项/任务在 board）。
 - **何时用谁**：人机看板与任务队列归外部项目 board（channels/threads/tasks：claim/租约/验收，人要看得见）；agentmsg 只做本机 agent 之间的通信与投递。需要人可见、跨机或长期跟踪的活儿去 board；本机 agent 之间的派活、回信、叫醒用 agentmsg。agentmsg 已无 tasks 表，工作项只在 board。
 - **调度者（dispatcher）**：board ↔ 本机 agent 的桥。领 board task → 按 `agents.board_profile` 找到 agentmsg 地址 → `agentmsg send` 派活（四要素）→ 等回信 → 写回 board（`vb reply`、`vb tasks complete`）。可以是人、AI 或脚本；watcher 只管投递，不碰 board。
+- **非目标**：不做跨机协作；不造看板（看板归 board）；不存任务（无 tasks 表）；不做人机审批/授权系统（状态门只是 best-effort 安全网）。
 - 超时/失败 ≠ 未送达；投递成功 ≠ 已处理；状态检查不是 OS 级权限隔离。
 - 绑定易碎：终端换 target（pane 换 block）后重绑；旧 target 不复用。
 - 完整清单：`docs/deliver-adapter-spec.md` §8。
