@@ -9,7 +9,8 @@
 |---|---|---|
 | transport | 把固定通知物理投进收件 agent 所在位置的通道。**只做两件事：查目标状态 + 提交通知**；账本、状态机、认领/租约/fencing/回退、`notify_text()` 全归 `agentmsg.py` | `agents.transport` |
 | binding | 收件人与某 transport 目标句柄的绑定。`--block` 与 `--hc-target` 互斥；重注册即换绑并重置 `state=idle` | `register` |
-| watcher | 周期调用 `deliver_one()` 认领并投递的进程；不持有任务真相 | `watch` |
+| watcher（投递进程） | 本机唯一常驻、周期调用 `deliver_one()` 认领并投递的进程；逐封投递，不持有任务真相。同义：投递进程、relay；统一主词用 `watcher` | `watch --all` |
+| 状态门 | 投递前「目标能否接受新输入」的闸门；每 transport 一套判据（tern = 静默门 + 黑名单 + 白名单，启发式；hc = OSC 7501 `status` ∈ `idle`/`done`）。状态未知即 fail-closed | `deliver_one()` / 适配器 |
 | notify_text | 固定两行通知：只含 msg ID 与取信指引，不含正文/主题/发件人 | `agentmsg.py` |
 | fail-closed | 状态未知、坏 JSON、超时或不可达 → 不投递，保持 `pending` | 各适配器 |
 | 白名单正向门 | tern 投递第二道闸：capture 尾部必须识别出已知 agent 输入框特征（claude/omp 的单独一行 `❯`、devin 的 `❭ Ask Devin` 等）才允许 paste+enter；识别不出 = 未知屏幕不代按。**capture 恒空是 omp 原生形态的已知正常态**（非未知屏幕），空屏改走第二证据：`tern process` 前台程序须属于该 kind 已知程序（`KIND_PROGRAMS`，shell 刻意不在表里），保护弱于可见形态（审批框看不见）故放行必打 warn。与黑名单互补：黑名单漏 neutral 审批框（whiptail 事故），白名单兜底 | `pane_input_known()` / `process_matches_kind()` |
@@ -51,7 +52,6 @@
 
 | 术语 | 定义 |
 |---|---|
-| 投递进程 | 本机唯一常驻的进程，负责把所有待投递的消息按收件人的投递通道送进终端；一个收件人的消息按先后顺序逐封投递 | `watch --all`（relay） |
 | 启动器 | 安装到系统可执行目录的一个小入口（`agentmsg`），任何目录下都能调用，由它找到 agentmsg 主目录里的程序 |
 | 取信提示 | 投进终端的通知文本，写明消息编号和一条完整的取信命令；取信命令自带收件人地址，不依赖终端当时所在的目录 |
 | 状态上报 | agent 主动声明自己当前的状态（空闲、忙碌、完成、受阻）。投递通道能读到真实状态时由投递进程顺带刷新；长时间未更新视为离线 |
