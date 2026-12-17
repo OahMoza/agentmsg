@@ -25,6 +25,8 @@ IDLE_GATE_MS = 1500  # ponytail: 投递前输出静默门（tern skill 纪律：
 # 3s 内常凑不满连续 1.5s 静默 → 被判「疑似忙」而 skip，消息长期滞留 pending。
 WAIT_QUIET_TIMEOUT_S = 10
 TERN = os.environ.get("AGENTMSG_TERN", "tern")  # 测试钩子：可指向 stub
+HC = os.environ.get("AGENTMSG_HC", "hc")  # 测试钩子：可指向 stub
+SCAN_INTERVAL_S = 10  # relay 里扫 tern/hc 现状、刷新 agents 心跳的周期
 APPROVAL_MARKERS = (  # 启发式安检清单（tern skill 的 capture 判定纪律）；漏报不保证，宁跳过
     "do you want", "allow", "approve", "(y/n)", "[y/n]",
     "yes/no", "❯ 1.", "esc to",
@@ -719,6 +721,76 @@ def relay_round(conn):
     return out
 
 
+def _tern_live_blocks():
+    """`tern ls --json` → 现存活 block id 集合；命令失败/坏 JSON 返回 None（不据此判死）。"""
+    try:
+        pr = subprocess.run([TERN, "ls", "--json"], capture_output=True, text=True, timeout=10)
+        if pr.returncode != 0:
+            return None
+        d = json.loads(pr.stdout or "{}")
+    except Exception:
+        return None
+    live = set()
+    for s in (d.get("sessions") or []):
+        for t in (s.get("tabs") or []):
+            for b in (t.get("blocks") or []):
+                if b.get("live", True) and b.get("id") is not None:
+                    live.add(int(b["id"]))
+    return live
+
+
+def _hc_live_targets():
+    """`hc ls --json` → 活 terminal 的 address/name 集合；命令失败/坏 JSON 返回 None。"""
+    try:
+        pr = subprocess.run([HC, "ls", "--json"], capture_output=True, text=True, timeout=10)
+        if pr.returncode != 0:
+            return None
+        d = json.loads(pr.stdout or "{}")
+    except Exception:
+        return None
+    live = set()
+    for t in (d.get("terminals") or []):
+        if t.get("state", "live") != "live":
+            continue
+        for k in ("address", "name"):
+            if t.get(k):
+                live.add(str(t[k]))
+    return live
+
+
+def scan_agents(conn):
+    """扫 tern/hc 现状，刷新 agents 的存活心跳/offline（只改 state 与 state_updated_at，
+    不碰 binding；探测失败不判死）。返回 {name: alive}（仅「有 target 且探测成功」的 agent）。"""
+    rows = conn.execute(
+        "SELECT name,transport,tern_block_id,hc_target,state FROM agents").fetchall()
+    need_tern = any(r["transport"] == "tern" and r["tern_block_id"] for r in rows)
+    need_hc = any(r["transport"] == "hc" and r["hc_target"] for r in rows)
+    tern_live = _tern_live_blocks() if need_tern else None
+    hc_live = _hc_live_targets() if need_hc else None
+    out = {}
+    for r in rows:
+        alive = None
+        if r["transport"] == "tern" and r["tern_block_id"]:
+            if tern_live is not None:
+                alive = int(r["tern_block_id"]) in tern_live
+        elif r["transport"] == "hc" and r["hc_target"]:
+            if hc_live is not None:
+                tgt = str(r["hc_target"])
+                alive = tgt in hc_live or tgt.rsplit("/", 1)[-1] in hc_live
+        if alive is None:
+            continue  # 无 target（控制身份）或探测失败：不动
+        out[r["name"]] = alive
+        if alive:
+            conn.execute(
+                "UPDATE agents SET state_updated_at=datetime('now'), "
+                "state=CASE WHEN state='offline' THEN 'idle' ELSE state END WHERE name=?",
+                (r["name"],))
+        elif r["state"] != "offline":
+            conn.execute("UPDATE agents SET state='offline' WHERE name=?", (r["name"],))
+    conn.commit()
+    return out
+
+
 def cmd_relay(a):
     """单投递进程（S1）：一个进程服务所有 tern/hc agent，按目标串行，SQLite 仍是唯一真相。"""
     conn = connect(a)
@@ -731,6 +803,8 @@ def cmd_relay(a):
             sys.exit(0)
         die(f"另一个 relay 正在投递（持锁 pid 见 {lockpath}；pgrep -af 'watch --all' 核实）")
     last = {}  # 每 agent 上次状态：unbound 只在状态跃迁时 warn 一次，不刷屏
+    last_scan = 0.0  # 启动立刻扫一轮 tern/hc 现状（刷新 agents 心跳 / 标 offline）
+    last_alive = {}
     print(f"relaying all agents，每 {a.interval}s 一轮，Ctrl-C 退出", flush=True)
     last_recover = time.time()
     try:
@@ -749,6 +823,21 @@ def cmd_relay(a):
             if time.time() - last_recover > 60:  # 其他投递进程崩溃滞留的认领，每分钟过期回收一次
                 recover_claims(conn)
                 last_recover = time.time()
+            if time.time() - last_scan >= SCAN_INTERVAL_S:  # 每 10 秒扫 tern/hc 现状，刷心跳
+                try:
+                    alive = scan_agents(conn)
+                except Exception as e:
+                    print(f"warn: pane 扫描失败: {e}", file=sys.stderr)
+                    alive = {}
+                for n, ok in alive.items():
+                    prev = last_alive.get(n)
+                    if prev is not False and not ok:
+                        print(f"warn: {n} 的 pane 不在当前 tern/hc 清单里（target 已死）——已标 offline，"
+                              f"确认后 register {n} --rebind 重绑", file=sys.stderr)
+                    elif prev is False and ok:
+                        print(f"ok: {n} 的 pane 回到清单", file=sys.stderr)
+                    last_alive[n] = ok
+                last_scan = time.time()
             if "delivered" not in statuses.values():
                 if a.once:
                     return  # 一轮无投递即清空完毕（适合 cron）；skipped/failed 留给下次

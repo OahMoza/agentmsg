@@ -45,6 +45,8 @@ python agentmsg.py watch --all --once    # 抽干可投队列即退出，适合 
 python agentmsg.py watch tester          # fallback：只服务单个 agent 的旧形态
 ```
 
+relay 每 10 秒顺手扫一次 tern / hc 现状（`tern ls --json` / `hc ls --json`）：在清单里的收件人刷新 `state_updated_at`（心跳），不在的标 `state=offline` —— 只改状态不碰 binding，探测失败不判死。
+
 relay 常驻部署示例（systemd user unit，崩溃自启）：
 
 ```ini

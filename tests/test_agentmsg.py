@@ -962,5 +962,83 @@ class TestSqliteHardening(Base):
         conn.close()
 
 
+class TestPaneScan(Base):
+    """relay 里的 10 秒 pane 扫描：刷新 agents 心跳、死 target 标 offline、探测失败不判死。"""
+
+    def _fake_ls(self, tern_blocks=None, hc_terms=None, tern_rc=0, hc_rc=0):
+        """替身 subprocess.run：只答 `tern ls --json` / `hc ls --json`。"""
+        def run(cmd, **kw):
+            if cmd[1] == "ls":
+                if cmd[0] == am.TERN:
+                    if tern_rc != 0:
+                        return subprocess.CompletedProcess(cmd, tern_rc, "", "boom")
+                    blocks = [{"id": b, "live": True} for b in (tern_blocks or [])]
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"sessions": [{"tabs": [{"blocks": blocks}]}]}), "")
+                if cmd[0] == am.HC:
+                    if hc_rc != 0:
+                        return subprocess.CompletedProcess(cmd, hc_rc, "", "boom")
+                    terms = [{"address": a, "name": n, "state": "live"}
+                             for a, n in (hc_terms or [])]
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"terminals": terms}), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return run
+
+    def test_scan_refreshes_alive_and_marks_dead_offline(self):
+        self.call("init")
+        self.reg("live", block=111)
+        self.reg("dead", block=222)
+        self.sql("UPDATE agents SET state_updated_at='2020-01-01 00:00:00'")
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[111])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"live": True, "dead": False})
+        live = self.sql("SELECT state,state_updated_at FROM agents WHERE name='live'")[0]
+        self.assertEqual(live["state"], "idle")
+        self.assertNotEqual(live["state_updated_at"], "2020-01-01 00:00:00")
+        self.assertEqual(
+            self.sql("SELECT state FROM agents WHERE name='dead'")[0]["state"], "offline")
+
+    def test_scan_probe_failure_does_not_mark_offline(self):
+        self.call("init")
+        self.reg("a", block=111)
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_rc=1)):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {})
+        self.assertEqual(self.sql("SELECT state FROM agents WHERE name='a'")[0]["state"], "idle")
+
+    def test_scan_ignores_agent_without_target(self):
+        self.call("init")
+        self.reg("ctrl")  # 无 block/hc_target：控制身份，不参与扫描
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[111])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {})
+
+    def test_scan_hc_target_alive(self):
+        self.call("init")
+        self.call("register", "hc-1", "--kind", "claude", "--hc-target", "t7")
+        with mock.patch.object(am.subprocess, "run",
+                               self._fake_ls(hc_terms=[("t7", "claude")])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"hc-1": True})
+
+    def test_relay_once_scans_on_first_round(self):
+        """watch --all --once 第一轮也会扫一次（last_scan=0 立刻触发）。"""
+        self.call("init")
+        self.reg("dead", block=222)
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[])):
+            self.call("watch", "--all", "--once")
+        self.assertEqual(
+            self.sql("SELECT state FROM agents WHERE name='dead'")[0]["state"], "offline")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
