@@ -29,7 +29,7 @@ import agentmsg as am  # noqa: E402
 class FakeTern:
     """可按 block 分别控制忙闲的替身 tern。"""
 
-    def __init__(self, busy_blocks=(), capture_text=""):
+    def __init__(self, busy_blocks=(), capture_text="\n❯\n"):  # 默认空闲输入框，过正向白名单
         self.calls = []
         self.busy_blocks = {str(b) for b in busy_blocks}
         self.capture_text = capture_text

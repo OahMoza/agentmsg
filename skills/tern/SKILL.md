@@ -54,7 +54,7 @@ capture 后判定：
 
 规矩：
 
-- **每次 send 之前过最小安检门**：先 `tern wait --until idle=MS` 过静默门，再 `tern capture` 检查已知审批文案；命中则暂停并交由用户处理。静默门和词表都是启发式，可能漏掉静默工作或未知审批，不能证明投递安全。
+- **每次 send 之前过安检门（两道）**：先 `tern wait --until idle=MS` 过静默门，再 `tern capture` 过黑名单词表 + 白名单输入框识别（认不出已知 agent 输入框特征就不打字）。三道都是启发式，**best-effort 不是安全保证**：中性文案审批框可绕过黑名单（whiptail 事故实证）；未知 TUI/新界面/shell pane 过不了白名单会停滞不投——停滞是设计选择（未知屏幕不代按），要结构化硬保证用 hc transport（`kind:permission` 原生信号）。
 - `wait --until idle=MS` 是输出静默判定，不是 agent 回合语义；MS 不低于 1500，宁可多等。
 - 超时 ≠ 没送达。先 capture 再决定，别盲发第二遍。
 - 需要按键（esc、ctrl+c）用 `tern send <id> keys esc`，逻辑键名。
@@ -107,7 +107,7 @@ tern run <新block-id> "python agentmsg.py register <名字> --kind claude --blo
 ### omp 投递限制（实测，勿踩）
 
 - **omp 静默门的边界**：输出静默不能证明 Agent 不在工作；屏幕可能不可读，审批文案检查也可能漏报。最小门不等于安全证明。
-- **watch 可能反复 skip**：静默门未通过时消息保持 pending，等待状态变化后重跑。手动投递同样先过最小门：`tern wait --until idle` + capture 查已知审批文案；这仍是启发式，有不确定的界面就上报用户，不代按。
+- **watch 可能反复 skip**：静默门未通过时消息保持 pending，等待状态变化后重跑。手动投递同样先过安检门：`tern wait --until idle` + capture 查审批文案与输入框特征；这仍是启发式，有不确定的界面就上报用户，不代按。
 
 ## 收尾
 

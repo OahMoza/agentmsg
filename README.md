@@ -183,7 +183,14 @@ watcher 用 `hc get <t> --json` 读 OSC 7501 状态门（仅 `idle`/`done` 可�
 
 ## Tern 适配（默认）
 
-`skills/tern/SKILL.md` 对接 Tern pane，transport 为默认的 `tern`：`register <name> --block <tern block id>` 绑定；watcher 用 `tern wait <id> --until idle=1500` 做输出静默门，再经 `pane_unsafe` 审批文案检查，最后 `tern send paste` + `keys enter` 投递固定通知。失败或疑似忙自动回退 pending。
+`skills/tern/SKILL.md` 对接 Tern pane，transport 为默认的 `tern`：`register <name> --block <tern block id>` 绑定；watcher 用 `tern wait <id> --until idle=1500` 做输出静默门，再经 `pane_unsafe` 黑名单 + `pane_input_known` 白名单两道安检，最后 `tern send paste` + `keys enter` 投递固定通知。失败或疑似忙自动回退 pending。
+
+**tern transport 是 best-effort，不是安全保证**（2026-12-17 soak 实证）。失守条件与发现方法：
+
+- **黑名单是固定词表**：中性文案的审批框不命中——whiptail `Proceed with the scheduled cleanup job? <Yes>/<No>` 曾被 relay 无人值守回车批准。「不会替人点掉审批」**不作为保证成立**。
+- **白名单只认已知输入框**（claude/omp 的单独一行 `❯`、devin 的 `❭ Ask Devin`）：未知 TUI、新版本 agent 界面、shell 型 pane 一律 fail-closed skip——这是设计选择（未知屏幕不代按），但意味着**这些 pane 的投递会停滞而非投递**。
+- **静默门只反映输出静默**：不证明 agent 空闲（长编译间歇静默可误判闲；周期输出的 pane 误判忙）。
+- **失守怎么发现**：relay stderr 的 skip 日志写明是哪道门拦的（审批词表 / 输入框识别失败）；`doctor` 的 queue 段 pending 只涨不消 + 连续同因 skip = 判定失效。要硬保证（审批态结构化识别）走 hc transport——`kind:permission` 是原生信号不是词表。
 
 Tern 的输出静默和 `working=false` 不能证明空闲或安全；具体完成结果应以信箱回执为准。
 

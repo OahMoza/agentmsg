@@ -12,6 +12,7 @@
 | watcher | 周期调用 `deliver_one()` 认领并投递的进程；不持有任务真相 | `watch` |
 | notify_text | 固定两行通知：只含 msg ID 与取信指引，不含正文/主题/发件人 | `agentmsg.py` |
 | fail-closed | 状态未知、坏 JSON、超时或不可达 → 不投递，保持 `pending` | 各适配器 |
+| 白名单正向门 | tern 投递第二道闸：capture 尾部必须识别出已知 agent 输入框特征（claude/omp 的单独一行 `❯`、devin 的 `❭ Ask Devin` 等）才允许 paste+enter；识别不出 = 未知屏幕不代按。与黑名单互补：黑名单漏 neutral 审批框（whiptail 事故），白名单兜底 | `pane_input_known()` |
 | unbound | 收件人没有当前 transport 的有效绑定；不认领消息、不投递 | `deliver_one()` |
 
 ## 定位（范围约定）
@@ -59,7 +60,7 @@
 
 | 术语 | 定义 |
 |---|---|
-| `tern`（默认） | 终端 transport，`--block <int>` / `tern_block_id`，目标 Tern pane。无结构化状态：`tern wait --until idle=1500` 静默门 + `pane_unsafe()` 审批文案启发式；提交为 `tern send paste` 再 `keys enter`。内置在 `deliver_one()`，skill：`skills/tern/SKILL.md` |
+| `tern`（默认） | 终端 transport，`--block <int>` / `tern_block_id`，目标 Tern pane。无结构化状态：`tern wait --until idle=1500` 静默门 + `pane_unsafe()` 黑名单 + `pane_input_known()` 白名单（认不出已知输入框就不打字），**best-effort 不是安全保证**；提交为 `tern send paste` 再 `keys enter`。内置在 `deliver_one()`，skill：`skills/tern/SKILL.md` |
 | `hc` | herdr-core（Herdr app 的终端运行时）transport，`--hc-target <t7\|name\|machine/t7>` / `hc_target`。`hc get --json` 读 OSC 7501 `status`，仅 `idle`/`done` 可投；`hc send` 原子 paste+Enter，`blocked` 自拒（绝不 `--force`）；无环境变量门。适配器 `agentmsg_hc.py`，skill：`skills/herdr-app/SKILL.md` |
 | `dsh` | DeepSeek Harness 会话 transport，插件在兄弟仓库 `agentmsg-dsh-mail`；与 `tern`/`hc` 共用同一账本，本仓库改 schema 不得破坏 `transport='dsh'` 行 |
 | `herdr`（已移除） | 旧 Herdr 0.9.x CLI transport（`--herdr-target` / `agentmsg_herdr.py` / `skills/herdr/`，需 `HERDR_ENV=1`）已删除，由 `hc` 取代。旧库 `transport='herdr'` 行按 `unbound` 处理，重注册归一为未绑定的 `tern` |

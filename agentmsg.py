@@ -9,7 +9,7 @@
   - 消息短文本放 body，长内容用 --file 存附件
   - status_log 只保留近 30 天，任何命令都会顺手清理
 """
-import argparse, json, os, secrets, shlex, shutil, sqlite3, subprocess, sys, tempfile, time, uuid
+import argparse, json, os, re, secrets, shlex, shutil, sqlite3, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from urllib.parse import quote
 
@@ -332,6 +332,31 @@ def pane_unsafe(text):
     t = (text or "").lower()
     return any(m in t for m in APPROVAL_MARKERS)
 
+# 正向白名单（2026-12-17 soak 4a：黑名单词表会被中性审批框绕过——whiptail
+# `Proceed with the scheduled cleanup job?` 无人值守被 relay 回车批准）。
+# 光「没认出危险」不够，必须「认出了已知输入框」才允许 paste+enter。
+# 判定只看 capture 尾部（输入框在屏底；scrollback 里可能有历史 prompt 残影）。
+TAIL_LINES = 15
+INPUT_BOX_PATTERNS = {
+    # claude 空闲/工作：分隔线之间单独一行 ❯（输入框在；审批对话框会把输入框顶掉）
+    # 实测样本：cap-final-A/B、capG-auto 尾部
+    "claude": (r"(?m)^\s*❯\s*$",),
+    # omp 空闲提示符就是 ❯（与 claude 同形；黑名单的 `❯ 1.` 是审批选项行，不冲突）
+    "omp": (r"(?m)^\s*❯\s*$",),
+    # devin：输入框占位文本 + 底栏（tern capture 实测 window2 block 1683627180061）
+    "devin": (r"❭ Ask Devin", r"SWE-2\.\d+ Max"),
+}
+_ALL_BOX_PATTERNS = tuple(p for pats in INPUT_BOX_PATTERNS.values() for p in pats)
+
+
+def pane_input_known(text, kind=None):
+    """正向门：capture 尾部识别得出已知 agent 的输入框特征才 True。
+    kind 未知/无模式 → 退化用全部已知模式的并集；都不匹配 False（调用方 fail-closed）。
+    注意「工作态也算 known」——忙碌分流是静默门的职责，这道门只管「是不是未知的屏幕」。"""
+    tail = "\n".join((text or "").splitlines()[-TAIL_LINES:])
+    pats = INPUT_BOX_PATTERNS.get((kind or "").lower()) or _ALL_BOX_PATTERNS
+    return any(re.search(p, tail) for p in pats)
+
 def _tern(block, *rest, timeout=15):
     return subprocess.run([TERN, "send" if rest else "capture", str(block), *rest],
                           check=True, timeout=timeout, capture_output=True, text=True)
@@ -424,7 +449,7 @@ def deliver_one(conn, name):
     """投一封。返回 'empty'|'unbound'|'busy'|'skipped'|'failed'|'delivered'。
     每次调用都重读绑定（C：重绑/换 pane 立即生效，旧 watcher 不再打旧 pane）。"""
     ok, ag = _guard(conn, name, lambda: conn.execute(
-        "SELECT name,transport,tern_block_id,hc_target FROM agents WHERE name=?", (name,)).fetchone())
+        "SELECT name,kind,transport,tern_block_id,hc_target FROM agents WHERE name=?", (name,)).fetchone())
     if not ok:
         return "failed"
     if ag and ag["transport"] == "hc":
@@ -458,9 +483,15 @@ def deliver_one(conn, name):
             # 在状态跃迁时 warn（不在这里逐轮刷屏），消息保持 pending 不丢。
             revert(conn, row["id"], row["claim_token"])
             return "dead"
-        if pane_unsafe(capture(ag["tern_block_id"])):  # B：先安检再打字（审批框文案）
+        cap = capture(ag["tern_block_id"])
+        if pane_unsafe(cap):  # B1 负向黑名单：审批/提问特征
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——pane 疑似在等审批/提问，保持 pending 稍后重试", file=sys.stderr)
+            return "skipped"
+        if not pane_input_known(cap, ag["kind"]):  # B2 正向白名单：认不出已知输入框就不打字
+            revert(conn, row["id"], row["claim_token"])  # whiptail 式中性审批框就是这样被黑名单放过的
+            print(f"skip: msg {row['id']} 暂缓——capture 尾部识别不出 {ag['kind'] or '已知 agent'} 的输入框特征"
+                  f"（未知屏幕不代按，保持 pending）", file=sys.stderr)
             return "skipped"
         tfd = acquire_target_lock("tern", ag["tern_block_id"])  # 跨库同 pane 互斥：关键段串行
         if tfd is None:

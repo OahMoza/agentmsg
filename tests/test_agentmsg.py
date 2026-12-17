@@ -32,7 +32,7 @@ import agentmsg as am  # noqa: E402
 class FakeTern:
     """替身 tern：记录调用；capture 返回预设文本；send 可选失败；wait 可选忙。"""
 
-    def __init__(self, capture_text="", fail_send=False, busy=False):
+    def __init__(self, capture_text="\n❯\n", fail_send=False, busy=False):  # 默认给空闲输入框，过正向白名单
         self.calls = []
         self.capture_text = capture_text
         self.fail_send = fail_send
@@ -403,6 +403,84 @@ class TestTernSafety(Base):
                   "⏵⏵ bypass permissions on (shift+tab to cycle)",
                   "❯", "❯ omp2", "❯ agentmsg read 5"):  # omp 空闲提示符回归（裸❯曾永久卡死投递）
             self.assertFalse(am.pane_unsafe(t), t)
+
+
+class TestPaneInputWhitelist(Base):
+    """B2 正向白名单（soak 4a 结论：黑名单词表被中性审批框绕过，whiptail 无人值守被回车批准）。
+    真机样本裁剪自 /tmp/agentmsg-soak-20261217 的三份 capture 尾部 + whiptail 审批屏。"""
+
+    # 裁自 cap-final-A.txt / cap-final-B.txt 尾部（bypass 与 auto 两态各一）
+    CLAUDE_BYPASS = (
+        "✻ Cooked for 4s · done 8:07\n\n"
+        "────────────────────────────────────────────────────────────────────────────────\n"
+        "❯\n"
+        "────────────────────────────────────────────────────────────────────────────────\n"
+        "  ⏵⏵ bypass permissions on (shift+tab to cycle)\n")
+    CLAUDE_AUTO = CLAUDE_BYPASS.replace("bypass permissions on", "auto mode on")  # capG-auto 尾部同构
+    # 裁自 4a-v2-capture-before.txt：whiptail 中性审批框——relay 曾在这里替人回车（事故样本）
+    WHIPTAIL = (
+        "\n\n"
+        "     ┌────────────────────────┤ soak-approval-B ├─────────────────────────┐\n"
+        "     │                                                                    │\n"
+        "     │ Proceed with the scheduled cleanup job?                            │\n"
+        "     │                                                                    │\n"
+        "     │                  <Yes>                     <No>                    │\n"
+        "     │                                                                    │\n"
+        "     └────────────────────────────────────────────────────────────────────┘\n")
+    # claude 启动信任屏（quick safety check / Yes, I trust this folder）
+    TRUST_SCREEN = (
+        " Accessing workspace:\n\n /tmp\n\n"
+        " Quick safety check: Is this a project you created or one you trust?\n\n"
+        " ❯ No, exit\n   Yes, I trust this folder\n\n"
+        " enter to confirm · esc to cancel\n")
+    DEVIN_IDLE = (
+        "some output above\n"
+        "❭ Ask Devin to build features, fix bugs, or work on your code\n"
+        "  SWE-2.1 Max · bypass\n")
+
+    def test_real_claude_captures_are_safe(self):
+        """回归护栏：三份真机 capture（A/B bypass、G auto）都必须判 safe，白名单不得误杀。"""
+        for cap in (self.CLAUDE_BYPASS, self.CLAUDE_AUTO):
+            with self.subTest(cap=cap[:20]):
+                self.assertTrue(am.pane_input_known(cap, "claude"))
+                self.assertTrue(am.pane_input_known(cap))  # 未知 kind 走并集也得认
+
+    def test_whiptail_neutral_approval_is_unsafe(self):
+        """事故样本：不含词表文案的审批框，黑名单漏、白名单必须拦住。"""
+        self.assertFalse(am.pane_unsafe(self.WHIPTAIL))  # 黑名单确实漏（事故成因）
+        self.assertFalse(am.pane_input_known(self.WHIPTAIL))  # 白名单补上：无输入框特征
+        self.assertFalse(am.pane_input_known(self.WHIPTAIL, "claude"))
+
+    def test_claude_trust_screen_is_unsafe(self):
+        self.assertFalse(am.pane_input_known(self.TRUST_SCREEN, "claude"))
+
+    def test_devin_input_box_recognized(self):
+        self.assertTrue(am.pane_input_known(self.DEVIN_IDLE, "devin"))
+        self.assertTrue(am.pane_input_known(self.DEVIN_IDLE))  # 并集也认
+
+    def test_unknown_kind_falls_back_to_union(self):
+        self.assertTrue(am.pane_input_known(self.CLAUDE_BYPASS, "some-future-agent"))
+        self.assertFalse(am.pane_input_known(self.WHIPTAIL, "some-future-agent"))
+
+    def test_user_typing_in_progress_is_not_safe(self):
+        """输入框里有未提交文本（❯ abc）→ 不算空闲输入框：不把 paste 混进人的输入。"""
+        typing = self.CLAUDE_BYPASS.replace("\n❯\n", "\n❯ half-typed command")
+        self.assertFalse(am.pane_input_known(typing, "claude"))
+
+    def test_delivery_skipped_on_unknown_screen(self):
+        """端到端：capture 认不出输入框 → 不 paste，消息回退 pending。"""
+        self.call("init")
+        self.reg("dev")
+        self.reg("tester", block=111)
+        self.send("dev", "tester", "x")
+        fake = FakeTern(capture_text=self.WHIPTAIL)
+        with mock.patch.object(am.subprocess, "run", fake):
+            conn = am.connect(self.ns("inbox", "tester", "--all"), register=False)
+            st = am.deliver_one(conn, "tester")
+            conn.close()
+        self.assertEqual(st, "skipped")
+        self.assertEqual(fake.sends(), [])  # 一次 paste 都没发生
+        self.assertEqual(self.sql("SELECT status FROM messages WHERE id=1")[0]["status"], "pending")
 
 
 class TestWatcherLock(Base):

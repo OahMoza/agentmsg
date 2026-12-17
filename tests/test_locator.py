@@ -213,7 +213,7 @@ class FakeTern:
     def __call__(self, cmd, check=True, timeout=15, capture_output=True, text=True):
         self.calls.append(list(cmd))
         if cmd[1] == "capture":
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n❯\n", stderr="")  # 空闲输入框，过正向白名单
         if cmd[1] == "wait":
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
