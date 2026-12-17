@@ -25,6 +25,7 @@ description: agentmsg 体系的路由器：不确定该用哪个 skill 时先读
 | 要跟本机某个 agent 说话（发信 / 等回信 / 叫醒它的 pane） | 先看对方的 transport：`tern` 或 `herdr-app` skill 的「信箱协议」共用块（同文，任读一份） |
 | 要开新 pane、驱动 coding agent、capture 读屏 | `tern`（Tern）或 `herdr-app`（Herdr / hc）skill |
 | 要当调度者：把 board task 交给本机 agent | 下面「调度者五步」+ 共用块的「3. 回执与话术」 |
+| 第一次用 / 新机器：装 CLI、建库、注册、起 relay | `agentmsg-setup` skill |
 | 只想知道术语 | `CONTEXT.md`；协议设计 `docs/agentmsg-方案.md` |
 
 ## 两条不会错的话
@@ -42,6 +43,7 @@ description: agentmsg 体系的路由器：不确定该用哪个 skill 时先读
 
 ## 先读哪个文件
 
+- `skills/agentmsg-setup/SKILL.md` — 环境初始化（第一次用 / 新机器）
 - `skills/tern/SKILL.md` — 共用信箱协议（「## 信箱协议（tern / hc 共用）」段）+ Tern 专属 + 黄金集 G1–G9
 - `skills/herdr-app/SKILL.md` — 同一段共用协议 + hc 专属（OSC 7501 状态门、`hc send`、`blocked` 自拒）
 - `CONTEXT.md` — 术语表（transport / binding / watcher / 状态门 / 调度者 / board profile …）
