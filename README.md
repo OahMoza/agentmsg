@@ -174,6 +174,8 @@ npx skills add OahMoza/agentmsg -g -y  # 装到用户级，免确认
 
 前置条件：`tern` skill 需本机装有 Tern 且窗口在运行；`herdr-app` skill 需本机装有 `hc`（herdr-core）且 core 可达。`agentmsg.py` 本身是零依赖单文件，直接 clone 或复制即可用。
 
+本仓三个 skill：**`agentmsg`**（路由器——不确定该用哪个 skill / 该用 board 还是 agentmsg 时先读它）、`tern`、`herdr-app`。
+
 ## 设计文档
 
 - [CONTEXT.md](CONTEXT.md)：术语表（transport、绑定、消息状态等）
