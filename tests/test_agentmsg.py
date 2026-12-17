@@ -1039,6 +1039,122 @@ class TestPaneScan(Base):
         self.assertEqual(
             self.sql("SELECT state FROM agents WHERE name='dead'")[0]["state"], "offline")
 
+    def test_scan_revives_offline_agent_when_target_returns(self):
+        """同一个 block 又回到清单（pane 重开/恢复）→ 自动 offline → idle 并刷心跳。"""
+        self.call("init")
+        self.reg("a", block=111)
+        self.sql("UPDATE agents SET state='offline', state_updated_at='2020-01-01 00:00:00' "
+                 "WHERE name='a'")
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[111])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"a": True})
+        r = self.sql("SELECT state,state_updated_at FROM agents WHERE name='a'")[0]
+        self.assertEqual(r["state"], "idle")
+        self.assertNotEqual(r["state_updated_at"], "2020-01-01 00:00:00")
+
+    def test_scan_keeps_self_reported_state(self):
+        """活着只刷心跳，不覆盖 agent 自己上报的 state（如 working）。"""
+        self.call("init")
+        self.reg("w", block=111)
+        self.sql("UPDATE agents SET state='working' WHERE name='w'")
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[111])):
+            conn = am.connect(self.ns("agents"), register=False)
+            am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(self.sql("SELECT state FROM agents WHERE name='w'")[0]["state"], "working")
+
+    def test_scan_does_not_auto_register_new_blocks(self):
+        """清单里多出来的 block（没注册的新 pane）不会被扫描自动注册。"""
+        self.call("init")
+        self.reg("a", block=111)
+        before = self.sql("SELECT COUNT(*) AS n FROM agents")[0]["n"]
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[111, 999])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"a": True})
+        self.assertEqual(self.sql("SELECT COUNT(*) AS n FROM agents")[0]["n"], before)
+        self.assertEqual(
+            self.sql("SELECT COUNT(*) AS n FROM agents WHERE tern_block_id=999")[0]["n"], 0)
+
+    def test_rebind_to_new_block_then_scan_alive(self):
+        """换 pane：--rebind 到新 block 后，扫描按新 block 判活。"""
+        self.call("init")
+        self.reg("a", block=111)
+        self.call("register", "a", "--block", "222", "--rebind")
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[111])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"a": False})
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(tern_blocks=[222])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"a": True})
+
+    def test_scan_hc_dead_marks_offline(self):
+        self.call("init")
+        self.call("register", "hc-1", "--kind", "claude", "--hc-target", "t7")
+        with mock.patch.object(am.subprocess, "run", self._fake_ls(hc_terms=[])):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {"hc-1": False})
+        self.assertEqual(
+            self.sql("SELECT state FROM agents WHERE name='hc-1'")[0]["state"], "offline")
+
+    def test_scan_bad_json_is_fail_safe(self):
+        self.call("init")
+        self.reg("a", block=111)
+
+        def run(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, "not json", "")
+
+        with mock.patch.object(am.subprocess, "run", run):
+            conn = am.connect(self.ns("agents"), register=False)
+            res = am.scan_agents(conn)
+            conn.close()
+        self.assertEqual(res, {})
+        self.assertEqual(self.sql("SELECT state FROM agents WHERE name='a'")[0]["state"], "idle")
+
+    def test_relay_warns_once_on_dead_transition(self):
+        """同一 relay 进程内：alive→dead 跃迁只 warn 一次，后面几轮不再刷屏。"""
+        self.call("init")
+        self.reg("dead", block=222)
+        step = {"n": 0}
+
+        def run(cmd, **kw):
+            if cmd[1] == "ls":
+                step["n"] += 1
+                blocks = [{"id": 222, "live": True}] if step["n"] == 1 else []
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"sessions": [{"tabs": [{"blocks": blocks}]}]}), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        ticks = [0.0]
+
+        class FakeTime:
+            @staticmethod
+            def time():
+                ticks[0] += 11  # 每次取时间都推进 > SCAN_INTERVAL_S，保证每轮都扫
+                return ticks[0]
+
+            @staticmethod
+            def sleep(_):
+                if step["n"] >= 4:  # 跑 4 轮扫描后停机
+                    raise KeyboardInterrupt
+
+        with mock.patch.object(am.subprocess, "run", run), \
+                mock.patch.object(am, "time", FakeTime):
+            _, err = self.call("watch", "--all", "--interval", "3")
+        self.assertEqual(step["n"], 4)
+        self.assertEqual(err.count("的 pane 不在当前"), 1)
+        self.assertEqual(
+            self.sql("SELECT state FROM agents WHERE name='dead'")[0]["state"], "offline")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
