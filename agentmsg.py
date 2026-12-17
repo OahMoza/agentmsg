@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS agents(
   transport TEXT NOT NULL DEFAULT 'tern',
   state TEXT,
   state_updated_at TEXT,
+  project TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS tasks(
@@ -72,7 +73,9 @@ CREATE TABLE IF NOT EXISTS messages(
   claim_token TEXT,
   read_at TEXT,
   done_at TEXT,
-  done_by TEXT
+  done_by TEXT,
+  sender_project TEXT,
+  recipient_project TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_msg_inbox ON messages(recipient, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_msg_thread ON messages(thread_id, created_at);
@@ -85,6 +88,43 @@ CREATE TABLE IF NOT EXISTS status_log(
 );
 CREATE INDEX IF NOT EXISTS idx_status_agent ON status_log(agent, created_at);
 """
+
+SCHEMA_VERSION = 1  # PRAGMA user_version；加列/加表时 +1 并在 _migrate 补一段迁移
+
+
+def _migrate(conn):
+    """按 PRAGMA user_version 步进迁移；版本已是最新则直接返回（不再每次连接探测列）。
+
+    v0 → v1：v2.x 时代逐个 ALTER 累加到 SCHEMA 全量列的补齐（旧库走这里，新库上面
+    executescript 已建成就全部命中、无操作）。"""
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    if ver >= SCHEMA_VERSION:
+        return
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+    for col, ddl in (
+        ("state", "ALTER TABLE agents ADD COLUMN state TEXT"),
+        ("state_updated_at", "ALTER TABLE agents ADD COLUMN state_updated_at TEXT"),
+        ("hc_target", "ALTER TABLE agents ADD COLUMN hc_target TEXT"),
+        ("transport", "ALTER TABLE agents ADD COLUMN transport TEXT NOT NULL DEFAULT 'tern'"),
+        ("project", "ALTER TABLE agents ADD COLUMN project TEXT"),
+    ):
+        if col not in cols:
+            conn.execute(ddl)
+    mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+    for col, ddl in (
+        ("delivered_at", "ALTER TABLE messages ADD COLUMN delivered_at TEXT"),
+        ("claimed_at", "ALTER TABLE messages ADD COLUMN claimed_at TEXT"),
+        ("claim_token", "ALTER TABLE messages ADD COLUMN claim_token TEXT"),
+        ("done_by", "ALTER TABLE messages ADD COLUMN done_by TEXT"),
+        ("sender_project", "ALTER TABLE messages ADD COLUMN sender_project TEXT"),
+        ("recipient_project", "ALTER TABLE messages ADD COLUMN recipient_project TEXT"),
+    ):
+        if col not in mcols:
+            conn.execute(ddl)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_rproject ON messages(recipient_project, recipient, status, id)")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.commit()
+
 
 def resolve_db(explicit=None, cwd=None, env=None):
     """账本定位器（S0）。返回 (Path, source)，source ∈ explicit/env/legacy/home。
@@ -130,31 +170,7 @@ def connect(args, register=True):
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(SCHEMA)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}  # 旧库迁移
-    if "state" not in cols:
-        conn.execute("ALTER TABLE agents ADD COLUMN state TEXT")
-    if "state_updated_at" not in cols:
-        conn.execute("ALTER TABLE agents ADD COLUMN state_updated_at TEXT")
-    if "hc_target" not in cols:
-        conn.execute("ALTER TABLE agents ADD COLUMN hc_target TEXT")
-    if "transport" not in cols:
-        conn.execute("ALTER TABLE agents ADD COLUMN transport TEXT NOT NULL DEFAULT 'tern'")
-    if "project" not in cols:
-        conn.execute("ALTER TABLE agents ADD COLUMN project TEXT")
-    mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
-    if "delivered_at" not in mcols:
-        conn.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
-    if "claimed_at" not in mcols:
-        conn.execute("ALTER TABLE messages ADD COLUMN claimed_at TEXT")
-    if "claim_token" not in mcols:
-        conn.execute("ALTER TABLE messages ADD COLUMN claim_token TEXT")
-    if "done_by" not in mcols:
-        conn.execute("ALTER TABLE messages ADD COLUMN done_by TEXT")
-    if "sender_project" not in mcols:
-        conn.execute("ALTER TABLE messages ADD COLUMN sender_project TEXT")
-    if "recipient_project" not in mcols:
-        conn.execute("ALTER TABLE messages ADD COLUMN recipient_project TEXT")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_msg_rproject ON messages(recipient_project, recipient, status, id)")
+    _migrate(conn)  # 版本步进（PRAGMA user_version），老库补齐缺列
     if fresh:
         try:
             os.chmod(p, 0o600)  # 信箱内容按私密处理（Windows 上 os.chmod 仅读/写位有效，近似 no-op，无害）
@@ -327,16 +343,25 @@ def cmd_task_set(a):
     print(f"ok: task {a.id} → {a.state}" if cur.rowcount else f"error: task {a.id} 不存在")
     sys.exit(0 if cur.rowcount else 1)
 
+# 黑/白名单共用的判定窗口：只看 capture 尾部（输入框在屏底；scrollback 里可能有
+# 历史 prompt 残影——黑名单曾扫全屏，历史里一句话里带 `allow` 就永久 skip）。
+TAIL_LINES = 15
+
+
+def _tail(text):
+    """capture 尾部 TAIL_LINES 行（空文本安全）。黑/白名单必须用同一个窗口判定。"""
+    return "\n".join((text or "").splitlines()[-TAIL_LINES:])
+
+
 def pane_unsafe(text):
-    """B：capture 文本里出现审批/提问特征 → 视为 pane 不安全，暂缓投递。"""
-    t = (text or "").lower()
+    """B：capture 尾部出现审批/提问特征 → 视为 pane 不安全，暂缓投递。"""
+    t = _tail(text).lower()
     return any(m in t for m in APPROVAL_MARKERS)
 
 # 正向白名单（2026-12-17 soak 4a：黑名单词表会被中性审批框绕过——whiptail
 # `Proceed with the scheduled cleanup job?` 无人值守被 relay 回车批准）。
 # 光「没认出危险」不够，必须「认出了已知输入框」才允许 paste+enter。
 # 判定只看 capture 尾部（输入框在屏底；scrollback 里可能有历史 prompt 残影）。
-TAIL_LINES = 15
 INPUT_BOX_PATTERNS = {
     # claude 空闲/工作：分隔线之间单独一行 ❯（输入框在；审批对话框会把输入框顶掉）
     # 实测样本：cap-final-A/B、capG-auto 尾部
@@ -348,7 +373,8 @@ INPUT_BOX_PATTERNS = {
 }
 _ALL_BOX_PATTERNS = tuple(p for pats in INPUT_BOX_PATTERNS.values() for p in pats)
 
-# capture 不可见形态的第二正向证据：kind → 前台程序名集合（小写子串匹配 basename）。
+# capture 不可见形态的第二正向证据：kind → 前台程序名集合（小写、基名精确匹配；
+# 带 .exe 后缀的先剥后缀再比）。子串匹配曾把 composer/compiler 误认成 omp。
 # 刻意不含 shell——bash/pwsh 裸 shell 不算「已知 agent 形态」，omp 掉回 shell 也不放行。
 KIND_PROGRAMS = {
     "omp": ("omp",),
@@ -373,8 +399,10 @@ def process_matches_kind(block, kind=None):
         return False
     if not name:
         return False
+    if name.endswith(".exe"):  # Windows: omp.exe
+        name = name[:-4]
     progs = KIND_PROGRAMS.get((kind or "").lower()) or _ALL_PROGRAMS
-    return any(p in name for p in progs)
+    return name in progs  # 精确匹配，不做子串
 
 
 def pane_input_known(text, kind=None, block=None):
@@ -385,7 +413,7 @@ def pane_input_known(text, kind=None, block=None):
     都不成立 False（调用方 fail-closed）。
     注意「工作态也算 known」——忙碌分流是静默门的职责，这道门只管「是不是未知的屏幕」。"""
     if (text or "").strip():
-        tail = "\n".join(text.splitlines()[-TAIL_LINES:])
+        tail = _tail(text)
         pats = INPUT_BOX_PATTERNS.get((kind or "").lower()) or _ALL_BOX_PATTERNS
         return any(re.search(p, tail) for p in pats)
     if block is not None:
@@ -480,8 +508,26 @@ def _guard(conn, name, fn):
         return False, None
 
 
+def _claim_row(conn, name):
+    """认领一封待投消息。返回 (status, row)：status 非 None 时调用方直接返回它，
+    row 为 None。tern 与 hc 两条投递路径共用的认领骨架。"""
+    ok, got = _guard(conn, name, lambda: claim_one(conn, name))
+    if not ok:
+        return "failed", None
+    if got is None:
+        return "empty", None
+    if got is True:
+        return "busy", None
+    return None, got
+
+
+def _revert_row(conn, row):
+    """把认领的这条消息退回 pending（fencing 按 claim_token；回退失败由租约兜底）。"""
+    return revert(conn, row["id"], row["claim_token"])
+
+
 def deliver_one(conn, name):
-    """投一封。返回 'empty'|'unbound'|'busy'|'skipped'|'failed'|'delivered'。
+    """投一封。返回 'empty'|'unbound'|'busy'|'skipped'|'failed'|'dead'|'delivered'。
     每次调用都重读绑定（C：重绑/换 pane 立即生效，旧 watcher 不再打旧 pane）。"""
     ok, ag = _guard(conn, name, lambda: conn.execute(
         "SELECT name,kind,transport,tern_block_id,hc_target FROM agents WHERE name=?", (name,)).fetchone())
@@ -491,14 +537,9 @@ def deliver_one(conn, name):
         return deliver_one_hc(conn, name, ag["hc_target"])
     if not ag or ag["transport"] != "tern" or not ag["tern_block_id"]:
         return "unbound"
-    ok, got = _guard(conn, name, lambda: claim_one(conn, name))
-    if not ok:
-        return "failed"
-    if got is None:
-        return "empty"
-    if got is True:
-        return "busy"
-    row = got
+    status, row = _claim_row(conn, name)
+    if status is not None:
+        return status
     try:
         # 静默门：输出未静默（agent 在干活）→ 不注入。对主屏/备用屏 TUI 都生效
         # （判定走 PTY 输出流，不依赖画面），补 capture 对 alt-screen 失明的洞
@@ -509,22 +550,22 @@ def deliver_one(conn, name):
                             timeout=WAIT_QUIET_TIMEOUT_S + 5)
         if wr.returncode == 124:
             # 真超时：输出未静默，agent 在干活——保持 pending 下轮再试
-            revert(conn, row["id"], row["claim_token"])
+            _revert_row(conn, row)
             print(f"skip: msg {row['id']} 暂缓——pane 输出未静默（疑似忙，wait_exit=124），保持 pending", file=sys.stderr)
             return "skipped"
         if wr.returncode != 0:
             # 其它非 0（实测 exit 1 + `no block is called`）：block 不存在——pane 已死或换 id。
             # 与「忙」完全不同的处境：等再久也不会好，必须重绑。按 unbound 模式交由调用方
             # 在状态跃迁时 warn（不在这里逐轮刷屏），消息保持 pending 不丢。
-            revert(conn, row["id"], row["claim_token"])
+            _revert_row(conn, row)
             return "dead"
         cap = capture(ag["tern_block_id"])
         if pane_unsafe(cap):  # B1 负向黑名单：审批/提问特征
-            revert(conn, row["id"], row["claim_token"])
+            _revert_row(conn, row)
             print(f"skip: msg {row['id']} 暂缓——pane 疑似在等审批/提问，保持 pending 稍后重试", file=sys.stderr)
             return "skipped"
         if not pane_input_known(cap, ag["kind"], block=ag["tern_block_id"]):  # B2 正向白名单
-            revert(conn, row["id"], row["claim_token"])  # whiptail 式中性审批框就是这样被黑名单放过的
+            _revert_row(conn, row)  # whiptail 式中性审批框就是这样被黑名单放过的
             print(f"skip: msg {row['id']} 暂缓——capture 尾部识别不出 {ag['kind'] or '已知 agent'} 的输入框特征"
                   f"（未知屏幕不代按，保持 pending）", file=sys.stderr)
             return "skipped"
@@ -534,7 +575,7 @@ def deliver_one(conn, name):
                   f"仅静默门+黑名单+进程证据兜底，无输入框白名单保护", file=sys.stderr)
         tfd = acquire_target_lock("tern", ag["tern_block_id"])  # 跨库同 pane 互斥：关键段串行
         if tfd is None:
-            revert(conn, row["id"], row["claim_token"])
+            _revert_row(conn, row)
             print(f"skip: msg {row['id']} 暂缓——block {ag['tern_block_id']} 正被别的投递进程占用，保持 pending", file=sys.stderr)
             return "skipped"
         try:
@@ -547,7 +588,7 @@ def deliver_one(conn, name):
             return "delivered"
         return "busy"  # 租约被回收：别动，等新一轮
     except Exception as e:
-        revert(conn, row["id"], row["claim_token"])
+        _revert_row(conn, row)
         print(f"warn: msg {row['id']} 投递失败已退回队列: {e}", file=sys.stderr)
         return "failed"
 
@@ -558,19 +599,14 @@ def deliver_one_hc(conn, name, target):
     """
     if not target:
         return "unbound"
-    ok, got = _guard(conn, name, lambda: claim_one(conn, name))
-    if not ok:
-        return "failed"
-    if got is None:
-        return "empty"
-    if got is True:
-        return "busy"
-    row = got
+    status, row = _claim_row(conn, name)
+    if status is not None:
+        return status
     try:
         from agentmsg_hc import submit_notification
         tfd = acquire_target_lock("hc", target)  # 跨库同终端互斥：探测+提交串行
         if tfd is None:
-            revert(conn, row["id"], row["claim_token"])
+            _revert_row(conn, row)
             print(f"skip: msg {row['id']} 暂缓——hc target={target} 正被别的投递进程占用，保持 pending", file=sys.stderr)
             return "skipped"
         try:
@@ -578,7 +614,7 @@ def deliver_one_hc(conn, name, target):
         finally:
             release_lock(tfd)
         if not accepted:
-            revert(conn, row["id"], row["claim_token"])
+            _revert_row(conn, row)
             print(f"skip: msg {row['id']} 暂缓——{reason}，保持 pending", file=sys.stderr)
             return "skipped"
         if finalize(conn, row["id"], row["claim_token"]):
@@ -586,7 +622,7 @@ def deliver_one_hc(conn, name, target):
             return "delivered"
         return "busy"
     except Exception as e:
-        revert(conn, row["id"], row["claim_token"])
+        _revert_row(conn, row)
         print(f"warn: msg {row['id']} hc 投递失败或结果不明，已退回队列: {e}", file=sys.stderr)
         return "failed"
 
@@ -1111,7 +1147,7 @@ def build():
     q = s.add_parser("wait"); q.add_argument("to"); q.add_argument("--expect", type=int, default=1)
     q.add_argument("--after-id", type=int, default=0, dest="after_id"); q.add_argument("--kind")
     q.add_argument("--thread", action="append", help="只等这些 thread 的回信（可重复，防跨任务串信）")
-    q.add_argument("--timeout", type=int, default=600); q.add_argument("--json", action="store_true"); q.add_argument("--project", default=argparse.SUPPRESS); q.set_defaults(fn=cmd_wait)
+    q.add_argument("--timeout", type=int, default=60, help="默认 60s（须显著低于 harness 工具上限 600s，同点触发的 124 与真超时不可区分）"); q.add_argument("--json", action="store_true"); q.add_argument("--project", default=argparse.SUPPRESS); q.set_defaults(fn=cmd_wait)
     q = s.add_parser("register"); q.add_argument("name"); q.add_argument("--kind"); q.add_argument("--block", type=int)
     q.add_argument("--project", default=argparse.SUPPRESS, help="scope 化注册：裸名注册为 project/name（也可用 AGENTMSG_PROJECT）")
     q.add_argument("--hc-target", help="herdr-core (hc) 的终端地址：t7 / name / machine/t7；切换绑定时清除 Tern block")

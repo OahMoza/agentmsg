@@ -147,9 +147,20 @@ python -B -m unittest -v                      # 全部套件（discover: tests/�
 python -B -m unittest tests.test_agentmsg -v  # 只跑可靠性回归
 ```
 
-`tests/` 下三个套件全部 mock、不碰真实 pane，从仓库根目录执行。主套件覆盖并发领取、崩溃恢复、重复投递防护、旧库迁移等。
+`tests/` 下 7 个套件全部 mock、不碰真实 pane，从仓库根目录执行：
 
-tern skill 的 tab 落点用例（stub tern，不碰真实 pane）：`python -B -m unittest tests.test_tern_new_tab -v`
+| 套件 | 覆盖 |
+|---|---|
+| `test_agentmsg` | 主套件：认领/租约/fencing、投递安全门、重绑、附件、迁移 |
+| `test_agentmsg_hc` | hc 适配器：状态解析、审批硬门、提交 |
+| `test_relay` | 单投递进程 `watch --all` / 锁 / 故障隔离 |
+| `test_locator` | 账本定位器 / 取信命令 / doctor |
+| `test_identity` | 身份声明 `--as` 与已读语义 |
+| `test_scope` | project 维度与 `project/name` 寻址 |
+| `test_tern_new_tab` | tern skill 的 tab 落点（stub tern） |
+
+真机 capture 样本放在 `tests/fixtures/`（见其 README），改屏幕形态时只换夹具。
+`python -B -m unittest tests.test_tern_new_tab -v` 单独跑 tab 落点用例。
 
 ## 安装 skill（另一台电脑）
 

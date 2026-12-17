@@ -28,6 +28,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import agentmsg as am  # noqa: E402
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def fixture(name):
+    """真机 capture 夹具（tests/fixtures/，见其 README 的来源记录）。"""
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
 
 class FakeTern:
     """替身 tern：记录调用；capture 返回预设文本；send 可选失败；wait 可选忙。"""
@@ -436,34 +443,20 @@ class TestPaneInputWhitelist(Base):
     """B2 正向白名单（soak 4a 结论：黑名单词表被中性审批框绕过，whiptail 无人值守被回车批准）。
     真机样本裁剪自 /tmp/agentmsg-soak-20261217 的三份 capture 尾部 + whiptail 审批屏。"""
 
-    # 裁自 cap-final-A.txt / cap-final-B.txt 尾部（bypass 与 auto 两态各一）
-    CLAUDE_BYPASS = (
-        "✻ Cooked for 4s · done 8:07\n\n"
-        "────────────────────────────────────────────────────────────────────────────────\n"
-        "❯\n"
-        "────────────────────────────────────────────────────────────────────────────────\n"
-        "  ⏵⏵ bypass permissions on (shift+tab to cycle)\n")
-    CLAUDE_AUTO = CLAUDE_BYPASS.replace("bypass permissions on", "auto mode on")  # capG-auto 尾部同构
-    # 裁自 4a-v2-capture-before.txt：whiptail 中性审批框——relay 曾在这里替人回车（事故样本）
-    WHIPTAIL = (
-        "\n\n"
-        "     ┌────────────────────────┤ soak-approval-B ├─────────────────────────┐\n"
-        "     │                                                                    │\n"
-        "     │ Proceed with the scheduled cleanup job?                            │\n"
-        "     │                                                                    │\n"
-        "     │                  <Yes>                     <No>                    │\n"
-        "     │                                                                    │\n"
-        "     └────────────────────────────────────────────────────────────────────┘\n")
-    # claude 启动信任屏（quick safety check / Yes, I trust this folder）
-    TRUST_SCREEN = (
-        " Accessing workspace:\n\n /tmp\n\n"
-        " Quick safety check: Is this a project you created or one you trust?\n\n"
-        " ❯ No, exit\n   Yes, I trust this folder\n\n"
-        " enter to confirm · esc to cancel\n")
-    DEVIN_IDLE = (
-        "some output above\n"
-        "❭ Ask Devin to build features, fix bugs, or work on your code\n"
-        "  SWE-2.1 Max · bypass\n")
+    # 真机样本来自 tests/fixtures/（来源见其 README）：claude bypass/auto、whiptail
+    # 中性审批框（事故样本）、claude 信任屏、devin 空闲输入框。
+    CLAUDE_BYPASS = fixture("claude_bypass.txt")
+    CLAUDE_AUTO = fixture("claude_auto.txt")
+    WHIPTAIL = fixture("whiptail_neutral.txt")
+    TRUST_SCREEN = fixture("claude_trust_screen.txt")
+    DEVIN_IDLE = fixture("devin_idle.txt")
+
+    def test_fixtures_are_nonempty_real_samples(self):
+        """夹具本身存在且非空（omp 空屏是唯一的空夹具，单独断言）。"""
+        for cap in (self.CLAUDE_BYPASS, self.CLAUDE_AUTO, self.WHIPTAIL,
+                    self.TRUST_SCREEN, self.DEVIN_IDLE):
+            self.assertTrue(cap.strip())
+        self.assertEqual(fixture("omp_blank.txt"), "")
 
     def test_real_claude_captures_are_safe(self):
         """回归护栏：三份真机 capture（A/B bypass、G auto）都必须判 safe，白名单不得误杀。"""
@@ -484,6 +477,19 @@ class TestPaneInputWhitelist(Base):
     def test_devin_input_box_recognized(self):
         self.assertTrue(am.pane_input_known(self.DEVIN_IDLE, "devin"))
         self.assertTrue(am.pane_input_known(self.DEVIN_IDLE))  # 并集也认
+
+    def test_scrollback_noise_does_not_pin_delivery(self):
+        """历史滚屏里出现 allow/approve 不得误杀（黑名单只看尾部，与白名单同窗口）。"""
+        history = "".join(f"  line {i} ...\n" for i in range(40))
+        noisy = ("● Bash(ls)\n  ⎿ Allow this command? (y/n)\n" + history
+                 + self.CLAUDE_BYPASS)
+        self.assertFalse(am.pane_unsafe(noisy))
+        self.assertTrue(am.pane_input_known(noisy, "claude"))
+
+    def test_tail_window_shared_by_both_gates(self):
+        """尾部当前屏含审批词 → 黑名单仍然拦（不能因为只看尾部就放行真审批框）。"""
+        cap = self.CLAUDE_BYPASS + "Do you want to proceed?\n❯ 1. Yes\n❯ 2. No\n"
+        self.assertTrue(am.pane_unsafe(cap))
 
     def test_unknown_kind_falls_back_to_union(self):
         self.assertTrue(am.pane_input_known(self.CLAUDE_BYPASS, "some-future-agent"))
@@ -544,6 +550,28 @@ class TestOmpCaptureBlind(Base):
                                FakeTern(capture_text=TestPaneInputWhitelist.WHIPTAIL, fg_name="omp")):
             self.assertFalse(am.pane_input_known(
                 TestPaneInputWhitelist.WHIPTAIL, "omp", block=111))
+
+    def test_process_name_is_exact_match_not_substring(self):
+        """子串匹配会把 composer/compiler 误认成 omp —— 必须精确匹配（可带 .exe）。"""
+        for nm in ("composer", "compiler", "compton", "xcomp", "my-omp"):
+            with self.subTest(fg=nm):
+                with mock.patch.object(am.subprocess, "run",
+                                       FakeTern(capture_text="", fg_name=nm)):
+                    self.assertFalse(am.pane_input_known("", "omp", block=111))
+        for nm in ("omp", "/usr/bin/omp", "omp.exe"):
+            with self.subTest(fg=nm):
+                with mock.patch.object(am.subprocess, "run",
+                                       FakeTern(capture_text="", fg_name=nm)):
+                    self.assertTrue(am.pane_input_known("", "omp", block=111))
+
+    def test_blank_omp_fixture_is_empty(self):
+        """夹具钉住前提：omp 的 capture 就是 0 字节（tests/fixtures/omp_blank.txt）。"""
+        self.assertEqual(fixture("omp_blank.txt"), "")
+        # 空串无进程证据 → fail-closed；有 omp 进程证据 → 放行
+        self.assertFalse(am.pane_input_known(fixture("omp_blank.txt"), "omp", block=None))
+        with mock.patch.object(am.subprocess, "run",
+                               FakeTern(capture_text="", fg_name="omp")):
+            self.assertTrue(am.pane_input_known(fixture("omp_blank.txt"), "omp", block=111))
 
     def test_end_to_end_omp_blank_capture_delivers(self):
         """端到端：kind=omp、capture 空、前台 omp → 投递成功且带减保 warn。"""
@@ -767,6 +795,11 @@ class TestWaitBarrier(Base):
         o, _ = self.call2(ns)
         self.assertEqual(len(json.loads(o)), 2)  # 兼容旧参数
 
+    def test_wait_default_timeout_is_60(self):
+        """默认值必须等于文档口径：600s 与 harness 上限同点触发，124 与真超时不可区分。"""
+        ns = self.ns("wait", "human")
+        self.assertEqual(ns.timeout, 60)
+
     def call2(self, ns):
         out, err = io.StringIO(), io.StringIO()
         try:
@@ -852,6 +885,15 @@ class TestMigration(Base):
         self.assertIn("pending", o)
         o, _ = self.call("read", 1)
         self.assertIn("旧消息", o)
+        # 迁移带版本号：PRAGMA user_version 落盘到当前 SCHEMA_VERSION
+        self.assertEqual(self.sql("PRAGMA user_version")[0][0], am.SCHEMA_VERSION)
+
+    def test_fresh_db_stamps_schema_version(self):
+        self.call("init")
+        self.assertEqual(self.sql("PRAGMA user_version")[0][0], am.SCHEMA_VERSION)
+        # 再连一次不重跑迁移（版本号已到；幂等）
+        self.call("agents")
+        self.assertEqual(self.sql("PRAGMA user_version")[0][0], am.SCHEMA_VERSION)
 
 
 class TestSqliteHardening(Base):
