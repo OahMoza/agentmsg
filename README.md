@@ -22,7 +22,7 @@ python agentmsg.py init                       # 建库（按定位器落点，�
 python agentmsg.py register tester --kind=agent   # 注册参与者（或 human）
 python agentmsg.py register dev --kind=agent      # 发件人也须已注册
 python agentmsg.py send dev tester "跑一下回归" 
-python agentmsg.py wait dev --timeout 600         # 阻塞等回信，不烧 token
+python agentmsg.py wait dev --timeout 60          # 阻塞等回信，不烧 token（要长等就循环多次：须显著低于 harness 工具上限——claude Bash 上限 600s，同点触发的 124 与真超时不可区分）
 python agentmsg.py inbox tester                   # 查收件箱
 python agentmsg.py reply 42 "全绿"                # 按 id 回信
 python agentmsg.py done 42 --by dev               # 仅收件人可标记完成

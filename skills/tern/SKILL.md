@@ -42,7 +42,7 @@ Tern 没有 agent 生命周期状态机，**你就是状态机**，固定三步�
 ```bash
 tern send <id> paste "Review the diff, report only actionable findings."  # paste 只粘贴不回车，多行安全
 tern send <id> keys enter                                                 # 第二步：回车提交
-tern wait <id> --until idle=2000 --timeout 600 || true                    # 静默 2s 判稳定；退出码 124=超时
+tern wait <id> --until idle=2000 --timeout 60 || true                     # 静默 2s 判稳定；退出码 124=超时。--timeout 要显著低于 harness 工具上限（claude Bash 上限 600s）：600s 同点触发的 124 与真超时不可区分（实测 Background command failed 误报）；要长等就循环多次 60s
 tern capture <id>                                                         # 必查！据此判定状态
 ```
 
@@ -135,7 +135,7 @@ python agentmsg.py register <我的名字> --kind agent  # 不在就注册，否
 python agentmsg.py send <我的名字> <对方agent名> "任务：<做什么>。完成后回信到本消息。<四要素其余部分>"
 tern send <id> paste "有新消息：#<通知里的id>，请查收信箱，按信里说的做"
 tern send <id> keys enter
-tern wait <id> --until idle=3000 --timeout 600 || true
+tern wait <id> --until idle=3000 --timeout 60 || true   # 长等循环多次，勿一次 600s（须低于 harness 上限）
 python agentmsg.py read <回信id>                    # 主路径：信箱收回执（结构化、省 token）
 tern capture <id> --scrollback                     # 仅怀疑卡住/要肉眼看现场时才看
 ```
@@ -198,8 +198,8 @@ tern ls --json             # 确认块消失；焦点被抢就 tern focus <原bl
 ### G8 长任务等待与防串信
 
 ```bash
-tern wait <id> --until idle=3000 --timeout 600 || true   # 超时≠没干完，先 capture 再决定
-python agentmsg.py wait <我的名字> --after-id <我发的msg id> --thread <thread-id> --timeout 600
+tern wait <id> --until idle=3000 --timeout 60 || true    # 超时≠没干完，先 capture 再决定；要长等循环多次 60s（--timeout 须显著低于 harness 工具上限，否则 124 与真超时不可区分）
+python agentmsg.py wait <我的名字> --after-id <我发的msg id> --thread <thread-id> --timeout 60
 # ⚠ 实测：不带 --after-id 会立刻返回线程里的旧信；--thread 只等指定线程，防跨任务串信
 ```
 
