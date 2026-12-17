@@ -1,2 +1,6 @@
 .agent-mail/
 __pycache__/
+.alma-snapshots
+.agents/
+.claude/
+skills-lock.json
