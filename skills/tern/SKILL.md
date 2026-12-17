@@ -107,6 +107,7 @@ tern run <新block-id> "python agentmsg.py register <名字> --kind claude --blo
 ### omp 投递限制（实测，勿踩）
 
 - **omp 静默门的边界**：输出静默不能证明 Agent 不在工作；屏幕可能不可读，审批文案检查也可能漏报。最小门不等于安全证明。
+- **agentmsg 对空 capture 的处理**：omp 原生形态 capture 恒 0 字节是正常态。agentmsg 投递时若 capture 为空，不当作未知屏幕，改查 `tern process` 前台程序名——属于该 kind 已知程序（omp/claude/devin）才放行，且每次打 `capture 不可见` warn（这形态下审批框/信任屏全看不见，保护弱于可见形态；omp 退出掉回 shell 即不匹配、停投）。
 - **watch 可能反复 skip**：静默门未通过时消息保持 pending，等待状态变化后重跑。手动投递同样先过安检门：`tern wait --until idle` + capture 查审批文案与输入框特征；这仍是启发式，有不确定的界面就上报用户，不代按。
 
 ## 收尾

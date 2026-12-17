@@ -12,7 +12,7 @@
 | watcher | 周期调用 `deliver_one()` 认领并投递的进程；不持有任务真相 | `watch` |
 | notify_text | 固定两行通知：只含 msg ID 与取信指引，不含正文/主题/发件人 | `agentmsg.py` |
 | fail-closed | 状态未知、坏 JSON、超时或不可达 → 不投递，保持 `pending` | 各适配器 |
-| 白名单正向门 | tern 投递第二道闸：capture 尾部必须识别出已知 agent 输入框特征（claude/omp 的单独一行 `❯`、devin 的 `❭ Ask Devin` 等）才允许 paste+enter；识别不出 = 未知屏幕不代按。与黑名单互补：黑名单漏 neutral 审批框（whiptail 事故），白名单兜底 | `pane_input_known()` |
+| 白名单正向门 | tern 投递第二道闸：capture 尾部必须识别出已知 agent 输入框特征（claude/omp 的单独一行 `❯`、devin 的 `❭ Ask Devin` 等）才允许 paste+enter；识别不出 = 未知屏幕不代按。**capture 恒空是 omp 原生形态的已知正常态**（非未知屏幕），空屏改走第二证据：`tern process` 前台程序须属于该 kind 已知程序（`KIND_PROGRAMS`，shell 刻意不在表里），保护弱于可见形态（审批框看不见）故放行必打 warn。与黑名单互补：黑名单漏 neutral 审批框（whiptail 事故），白名单兜底 | `pane_input_known()` / `process_matches_kind()` |
 | unbound | 收件人没有当前 transport 的有效绑定；不认领消息、不投递 | `deliver_one()` |
 
 ## 定位（范围约定）

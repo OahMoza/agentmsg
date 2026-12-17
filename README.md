@@ -189,6 +189,7 @@ watcher 用 `hc get <t> --json` 读 OSC 7501 状态门（仅 `idle`/`done` 可�
 
 - **黑名单是固定词表**：中性文案的审批框不命中——whiptail `Proceed with the scheduled cleanup job? <Yes>/<No>` 曾被 relay 无人值守回车批准。「不会替人点掉审批」**不作为保证成立**。
 - **白名单只认已知输入框**（claude/omp 的单独一行 `❯`、devin 的 `❭ Ask Devin`）：未知 TUI、新版本 agent 界面、shell 型 pane 一律 fail-closed skip——这是设计选择（未知屏幕不代按），但意味着**这些 pane 的投递会停滞而非投递**。
+- **omp 原生交互形态 capture 恒不可见**（0 字节是它的已知正常态，见 skills/tern/SKILL.md）：capture 空时改走第二正向证据——`tern process` 前台程序名须属于该 kind 的已知程序（omp/claude/devin；shell 刻意不在表里，omp 退出掉回 shell 即停投）。**这条路的保护弱于 claude/devin**：屏幕不可见意味着审批框、信任屏全都看不见，实质只剩静默门+黑名单词表+进程证据兜底，且每次放行会打一条 `capture 不可见` 的 warn——介意就请让 omp 用可见渲染形态，或换 hc transport。
 - **静默门只反映输出静默**：不证明 agent 空闲（长编译间歇静默可误判闲；周期输出的 pane 误判忙）。
 - **失守怎么发现**：relay stderr 的 skip 日志写明是哪道门拦的（审批词表 / 输入框识别失败）；`doctor` 的 queue 段 pending 只涨不消 + 连续同因 skip = 判定失效。要硬保证（审批态结构化识别）走 hc transport——`kind:permission` 是原生信号不是词表。
 

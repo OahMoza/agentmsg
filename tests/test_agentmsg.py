@@ -32,11 +32,12 @@ import agentmsg as am  # noqa: E402
 class FakeTern:
     """替身 tern：记录调用；capture 返回预设文本；send 可选失败；wait 可选忙。"""
 
-    def __init__(self, capture_text="\n❯\n", fail_send=False, busy=False):  # 默认给空闲输入框，过正向白名单
+    def __init__(self, capture_text="\n❯\n", fail_send=False, busy=False, fg_name="unknown-process"):  # 默认给空闲输入框，过正向白名单
         self.calls = []
         self.capture_text = capture_text
         self.fail_send = fail_send
         self.busy = busy
+        self.fg_name = fg_name
 
     def __call__(self, cmd, check=True, timeout=15, capture_output=True, text=True):
         self.calls.append(list(cmd))
@@ -45,6 +46,11 @@ class FakeTern:
         if cmd[1] == "wait":
             rc = 124 if self.busy else 0
             return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+        if cmd[1] == "process":
+            if self.fg_name is None:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="no block")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"foreground": {"name": self.fg_name, "pid": 1}}), stderr="")
         if self.fail_send:
             raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -502,6 +508,60 @@ class TestPaneInputWhitelist(Base):
         self.assertEqual(st, "skipped")
         self.assertEqual(fake.sends(), [])  # 一次 paste 都没发生
         self.assertEqual(self.sql("SELECT status FROM messages WHERE id=1")[0]["status"], "pending")
+
+
+class TestOmpCaptureBlind(Base):
+    """omp 原生交互形态 capture 恒 0 字节是已知正常态（skills/tern/SKILL.md:72,74）——
+    白名单不得把它当未知屏幕判死（2be23af 回归：生产账本 9/10 agent 是 omp，全线停摆）。
+    第二正向证据：tern process 的 foreground.name 属于该 kind 的已知程序。"""
+
+    def test_blank_capture_omp_process_is_safe(self):
+        with mock.patch.object(am.subprocess, "run",
+                               FakeTern(capture_text="", fg_name="omp")):
+            self.assertTrue(am.pane_input_known("", "omp", block=111))
+
+    def test_blank_capture_unknown_process_unsafe(self):
+        """空屏 + 前台是不认识的程序 → 仍 fail-closed（真未知 TUI 不放过）。"""
+        with mock.patch.object(am.subprocess, "run",
+                               FakeTern(capture_text="", fg_name="ncurses-app")):
+            self.assertFalse(am.pane_input_known("", "omp", block=111))
+
+    def test_blank_capture_no_process_info_unsafe(self):
+        """空屏 + 进程查不到（已退/块不存在）→ False。"""
+        with mock.patch.object(am.subprocess, "run",
+                               FakeTern(capture_text="", fg_name=None)):
+            self.assertFalse(am.pane_input_known("", "omp", block=111))
+
+    def test_blank_capture_wrong_kind_process_unsafe(self):
+        """omp pane 里 omp 已退出、foreground 掉回 bash → 不放行（shell 不算已知 agent 形态）。"""
+        with mock.patch.object(am.subprocess, "run",
+                               FakeTern(capture_text="", fg_name="bash")):
+            self.assertFalse(am.pane_input_known("", "omp", block=111))
+
+    def test_nonblank_capture_ignores_process_evidence(self):
+        """capture 非空时只走输入框模式：whiptail 在 omp 进程里也照样拦（进程证据不外溢）。"""
+        with mock.patch.object(am.subprocess, "run",
+                               FakeTern(capture_text=TestPaneInputWhitelist.WHIPTAIL, fg_name="omp")):
+            self.assertFalse(am.pane_input_known(
+                TestPaneInputWhitelist.WHIPTAIL, "omp", block=111))
+
+    def test_end_to_end_omp_blank_capture_delivers(self):
+        """端到端：kind=omp、capture 空、前台 omp → 投递成功且带减保 warn。"""
+        self.call("init")
+        self.reg("dev")
+        self.reg("tester", block=111, kind="omp")
+        self.send("dev", "tester", "x")
+        fake = FakeTern(capture_text="", fg_name="omp")
+        import io as _io
+        from contextlib import redirect_stderr
+        err = _io.StringIO()
+        with mock.patch.object(am.subprocess, "run", fake), redirect_stderr(err):
+            conn = am.connect(self.ns("inbox", "tester", "--all"), register=False)
+            st = am.deliver_one(conn, "tester")
+            conn.close()
+        self.assertEqual(st, "delivered")
+        self.assertEqual(len(fake.sends()), 2)  # paste+enter 都发生
+        self.assertIn("capture 不可见", err.getvalue())  # 必须明示这道 pane 少了白名单保护
 
 
 class TestWatcherLock(Base):

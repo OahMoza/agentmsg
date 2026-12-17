@@ -348,14 +348,49 @@ INPUT_BOX_PATTERNS = {
 }
 _ALL_BOX_PATTERNS = tuple(p for pats in INPUT_BOX_PATTERNS.values() for p in pats)
 
+# capture 不可见形态的第二正向证据：kind → 前台程序名集合（小写子串匹配 basename）。
+# 刻意不含 shell——bash/pwsh 裸 shell 不算「已知 agent 形态」，omp 掉回 shell 也不放行。
+KIND_PROGRAMS = {
+    "omp": ("omp",),
+    "claude": ("claude",),
+    "devin": ("devin",),
+}
+_ALL_PROGRAMS = tuple(p for ps in KIND_PROGRAMS.values() for p in ps)
 
-def pane_input_known(text, kind=None):
-    """正向门：capture 尾部识别得出已知 agent 的输入框特征才 True。
-    kind 未知/无模式 → 退化用全部已知模式的并集；都不匹配 False（调用方 fail-closed）。
+
+def process_matches_kind(block, kind=None):
+    """第二正向证据：`tern process <block> --json` 的 foreground.name 属于该 kind 的
+    已知程序集合（kind 未知 → 全部并集）。查不到/不认识/异常一律 False（fail-closed）。
+    关键性质：agent 退出、前台掉回 shell 时不再匹配——shell 不在表里。"""
+    try:
+        pr = subprocess.run([TERN, "process", str(block), "--json"],
+                            capture_output=True, text=True, timeout=10)
+        if pr.returncode != 0:
+            return False
+        fg = (json.loads(pr.stdout) or {}).get("foreground") or {}
+        name = os.path.basename(str(fg.get("name") or "")).lower()
+    except Exception:
+        return False
+    if not name:
+        return False
+    progs = KIND_PROGRAMS.get((kind or "").lower()) or _ALL_PROGRAMS
+    return any(p in name for p in progs)
+
+
+def pane_input_known(text, kind=None, block=None):
+    """正向门，两路证据：
+    - capture 有内容 → 尾部识别已知 agent 输入框特征（kind 未知 → 全部已知模式并集）；
+    - capture 空/纯空白 → omp 原生交互形态的已知正常态（skills/tern/SKILL.md:72——capture
+      不可见 ≠ pane 死了），改走第二证据：block 前台程序属于该 kind 已知程序（须传 block）。
+    都不成立 False（调用方 fail-closed）。
     注意「工作态也算 known」——忙碌分流是静默门的职责，这道门只管「是不是未知的屏幕」。"""
-    tail = "\n".join((text or "").splitlines()[-TAIL_LINES:])
-    pats = INPUT_BOX_PATTERNS.get((kind or "").lower()) or _ALL_BOX_PATTERNS
-    return any(re.search(p, tail) for p in pats)
+    if (text or "").strip():
+        tail = "\n".join(text.splitlines()[-TAIL_LINES:])
+        pats = INPUT_BOX_PATTERNS.get((kind or "").lower()) or _ALL_BOX_PATTERNS
+        return any(re.search(p, tail) for p in pats)
+    if block is not None:
+        return process_matches_kind(block, kind)
+    return False
 
 def _tern(block, *rest, timeout=15):
     return subprocess.run([TERN, "send" if rest else "capture", str(block), *rest],
@@ -488,11 +523,15 @@ def deliver_one(conn, name):
             revert(conn, row["id"], row["claim_token"])
             print(f"skip: msg {row['id']} 暂缓——pane 疑似在等审批/提问，保持 pending 稍后重试", file=sys.stderr)
             return "skipped"
-        if not pane_input_known(cap, ag["kind"]):  # B2 正向白名单：认不出已知输入框就不打字
+        if not pane_input_known(cap, ag["kind"], block=ag["tern_block_id"]):  # B2 正向白名单
             revert(conn, row["id"], row["claim_token"])  # whiptail 式中性审批框就是这样被黑名单放过的
             print(f"skip: msg {row['id']} 暂缓——capture 尾部识别不出 {ag['kind'] or '已知 agent'} 的输入框特征"
                   f"（未知屏幕不代按，保持 pending）", file=sys.stderr)
             return "skipped"
+        if not cap.strip():
+            # omp 原生形态：白名单这道保护对它实质不生效（屏幕不可见），必须明示
+            print(f"warn: msg {row['id']} —— {name} capture 不可见（omp 原生形态），"
+                  f"仅静默门+黑名单+进程证据兜底，无输入框白名单保护", file=sys.stderr)
         tfd = acquire_target_lock("tern", ag["tern_block_id"])  # 跨库同 pane 互斥：关键段串行
         if tfd is None:
             revert(conn, row["id"], row["claim_token"])
