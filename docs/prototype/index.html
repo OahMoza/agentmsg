@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentmsg × board · 看板定活，信箱传话</title>
+<style>
+  :root {
+    --paper: #F2F4EE;
+    --paper-deep: #E5EADF;
+    --ink: #17211B;
+    --ink-soft: #4C5B51;
+    --rule: #C3CEC2;
+    --board: #C2402D;
+    --board-t: #F1D9D1;
+    --agent: #1F5F51;
+    --agent-t: #D6E7DF;
+    --gold: #9A7423;
+    --gold-t: #EFE3C4;
+    --sans: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --display: "LXGW WenKai", "LXGW WenKai Mono", Georgia, serif;
+    --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, rgba(23,33,27,.03) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(23,33,27,.03) 1px, transparent 1px);
+    background-size: 34px 34px;
+  }
+  a { color: inherit; }
+  code {
+    font-family: var(--mono);
+    font-size: .84em;
+    background: var(--paper-deep);
+    padding: .12em .42em;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+
+  /* ---- top bar ---- */
+  .top {
+    display: flex; justify-content: space-between; align-items: baseline;
+    padding: 26px 0 16px; border-bottom: 1px solid var(--rule);
+  }
+  .brand { font-family: var(--mono); font-size: .95rem; text-decoration: none; letter-spacing: .01em; }
+  .brand .x { color: var(--board); padding: 0 .15em; }
+  nav { display: flex; gap: 22px; font-size: .86rem; }
+  nav a { text-decoration: none; color: var(--ink-soft); border-bottom: 1px solid transparent; }
+  nav a:hover, nav a:focus-visible { color: var(--ink); border-bottom-color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+
+  /* ---- hero ---- */
+  .hero { padding: 84px 0 56px; }
+  h1 {
+    font-family: var(--display);
+    font-weight: 400;
+    font-size: clamp(3rem, 8.2vw, 6.2rem);
+    line-height: 1.04;
+    letter-spacing: .01em;
+    margin: 0 0 26px;
+  }
+  .lede { max-width: 46ch; font-size: 1.14rem; color: var(--ink-soft); margin: 0; }
+  .lede strong { color: var(--ink); font-weight: 500; }
+
+  /* ---- route line ---- */
+  .line {
+    list-style: none; padding: 0; margin: 72px 0 0;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .stop { position: relative; padding: 42px 14px 0 0; }
+  .stop a { text-decoration: none; display: block; }
+  .stop .dot {
+    position: absolute; top: 0; left: 0; width: 22px; height: 22px;
+    border-radius: 50%; border: 2px solid var(--ink); background: var(--paper);
+    z-index: 1;
+  }
+  .stop:not(:last-child)::after {
+    content: ""; position: absolute; top: 10px; left: 24px; right: 0;
+    height: 2px; background: var(--rule);
+  }
+  .stop .name { display: block; font-family: var(--mono); font-size: 1.02rem; font-weight: 600; }
+  .stop .role { display: block; font-size: .8rem; color: var(--ink-soft); }
+  .stop:nth-child(1) .dot { background: var(--board); border-color: var(--board); }
+  .stop:nth-child(2) .dot { background: var(--gold); border-color: var(--gold); }
+  .stop:nth-child(3) .dot { background: var(--agent); border-color: var(--agent); }
+  .stop:nth-child(4) .dot { background: var(--paper); border-color: var(--agent); }
+  .stop:nth-child(5) .dot { background: var(--ink); border-color: var(--ink); }
+  .backline { margin: 30px 0 0; font-size: .85rem; color: var(--ink-soft); }
+  .backline .arrow { color: var(--board); font-family: var(--mono); margin-right: .4em; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .dot { animation: tick 4.5s 1 both; animation-delay: calc(.25s + var(--i) * .42s); }
+    @keyframes tick {
+      0%, 100% { box-shadow: 0 0 0 0 transparent; }
+      18% { box-shadow: 0 0 0 7px rgba(154,116,35,.22); }
+    }
+  }
+
+  /* ---- sections ---- */
+  section { padding: 72px 0 64px; border-top: 1px solid var(--rule); scroll-margin-top: 16px; }
+  h2 {
+    font-family: var(--display); font-weight: 400;
+    font-size: clamp(1.9rem, 3.6vw, 2.7rem); line-height: 1.15;
+    margin: 0 0 10px;
+  }
+  .sub { color: var(--ink-soft); margin: 0 0 40px; max-width: 60ch; }
+
+  /* ---- two services ---- */
+  .spread {
+    display: grid; grid-template-columns: 1fr 1fr;
+    border-top: 2px solid var(--ink); border-bottom: 1px solid var(--rule);
+  }
+  .svc { padding: 30px 34px 34px 0; }
+  .svc + .svc { border-left: 1px solid var(--rule); padding-left: 34px; padding-right: 0; }
+  .svc h3 { margin: 0; font-family: var(--mono); font-size: 1.75rem; font-weight: 700; line-height: 1.2; }
+  .svc .tag { font-family: var(--sans); font-size: .82rem; font-weight: 400; vertical-align: middle; margin-left: .5em; }
+  .svc-board h3 { color: var(--board); }
+  .svc-agent h3 { color: var(--agent); }
+  .svc p { margin: .4em 0 1.1em; }
+  .svc ul { margin: 0; padding: 0; list-style: none; }
+  .svc li { padding-left: 1.1em; position: relative; margin-bottom: .45em; }
+  .svc li::before { content: "—"; position: absolute; left: 0; color: var(--ink-soft); font-size: .85em; }
+  .svc .foot { font-size: .82rem; color: var(--ink-soft); margin-top: 1.4em; }
+
+  /* ---- dispatcher steps ---- */
+  .steps { list-style: none; padding: 0; margin: 0; counter-reset: step; }
+  .steps > li {
+    counter-increment: step;
+    display: grid; grid-template-columns: 4.5rem 1fr; gap: 0 24px;
+    padding: 22px 0; border-bottom: 1px solid var(--rule);
+  }
+  .steps > li:first-child { border-top: 1px solid var(--rule); }
+  .steps > li:last-child { border-bottom: none; }
+  .steps > li::before {
+    content: counter(step);
+    font-family: var(--display); font-size: 2.9rem; line-height: 1;
+    color: var(--gold);
+  }
+  .steps h3 { font-size: 1.05rem; margin: 0 0 2px; font-weight: 600; }
+  .steps p { margin: 0 0 4px; color: var(--ink-soft); font-size: .92rem; }
+  .steps .cmd { font-family: var(--mono); font-size: .88rem; }
+
+  /* ---- boundary ---- */
+  .bounds { width: 100%; border-collapse: collapse; }
+  .bounds th, .bounds td { text-align: left; padding: 14px 12px 14px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  .bounds th { font-size: .8rem; font-weight: 500; color: var(--ink-soft); border-bottom: 1px solid var(--ink); padding-bottom: 8px; }
+  .bounds td:last-child { white-space: nowrap; font-family: var(--mono); }
+  .bounds .b { color: var(--board); }
+  .bounds .a { color: var(--agent); }
+  .no-goals { margin: 30px 0 0; font-size: .92rem; color: var(--ink-soft); max-width: 72ch; }
+  .no-goals strong { color: var(--ink); font-weight: 500; }
+
+  /* ---- start ---- */
+  .start { display: grid; grid-template-columns: 1.1fr 1fr; gap: 48px; }
+  .start ol { margin: 0; padding-left: 1.4em; }
+  .start li { margin-bottom: .8em; }
+  .start .note { font-size: .85rem; color: var(--ink-soft); margin-top: 1.2em; }
+  pre {
+    margin: 0; background: var(--ink); color: #E9EEE8;
+    font-family: var(--mono); font-size: .82rem; line-height: 1.75;
+    padding: 22px 24px; border-radius: 2px; overflow-x: auto;
+  }
+  pre .c { color: #8CA39A; }
+
+  footer { border-top: 1px solid var(--rule); padding: 26px 0 60px; font-size: .8rem; color: var(--ink-soft); display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+
+  @media (max-width: 760px) {
+    .hero { padding: 56px 0 40px; }
+    .line { grid-template-columns: 1fr; }
+    .stop { padding: 0 0 30px 40px; }
+    .stop .dot { top: 3px; }
+    .stop:not(:last-child)::after { top: 25px; left: 10px; right: auto; width: 2px; bottom: 0; height: auto; }
+    .spread { grid-template-columns: 1fr; }
+    .svc { padding-right: 0; }
+    .svc + .svc { border-left: 0; border-top: 1px solid var(--rule); padding-left: 0; }
+    .start { grid-template-columns: 1fr; gap: 30px; }
+    nav { gap: 14px; font-size: .8rem; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="#top">agentmsg <span class="x">×</span> board</a>
+    <nav aria-label="页内导航">
+      <a href="#services">两个服务</a>
+      <a href="#loop">调度者五步</a>
+      <a href="#bounds">边界</a>
+      <a href="#start">上手</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <h1>看板定活，<br>信箱传话。</h1>
+      <p class="lede">board 是给人看的那一面，agentmsg 是本机 agent 的那条腿。中间站着<strong>调度者</strong>：领 task、找工作、发信、等回信，再把结果写回台账。</p>
+
+      <ol class="line" aria-label="一条线：board → 调度者 → agentmsg → watcher → agent">
+        <li class="stop" style="--i:0">
+          <a href="#board"><span class="dot"></span><span class="name">board</span><span class="role">看板 · 任务真相</span></a>
+        </li>
+        <li class="stop" style="--i:1">
+          <a href="#loop"><span class="dot"></span><span class="name">调度者</span><span class="role">桥 · 五步</span></a>
+        </li>
+        <li class="stop" style="--i:2">
+          <a href="#agentmsg"><span class="dot"></span><span class="name">agentmsg</span><span class="role">通信 · 信箱</span></a>
+        </li>
+        <li class="stop" style="--i:3">
+          <a href="#agentmsg"><span class="dot"></span><span class="name">watcher</span><span class="role">投递进程</span></a>
+        </li>
+        <li class="stop" style="--i:4">
+          <a href="#bounds"><span class="dot"></span><span class="name">agent</span><span class="role">pane 里的干活方</span></a>
+        </li>
+      </ol>
+      <p class="backline"><span class="arrow">↺</span>写回：<code>vb reply</code> + <code>vb tasks complete</code></p>
+    </section>
+
+    <section id="services">
+      <h2>两个服务</h2>
+      <p class="sub">一条体系切成两半：一半给人看，一半给 agent 用。</p>
+
+      <div class="spread">
+        <article class="svc svc-board" id="board">
+          <h3>board <span class="tag">看板服务</span></h3>
+          <p>人机共享的看板：channels、threads、tasks。跨机、长期、给人看。</p>
+          <ul>
+            <li>task 有 <code>claim</code> → 租约 → <code>complete</code> / <code>fail</code> / <code>block</code>，带 <code>needs</code> 依赖</li>
+            <li>身份是 profile（<code>--as</code> / <code>BOARD_PROFILE</code>）</li>
+            <li>外部项目；npm 包 <code>@vercel/board</code>（<code>vb</code>）</li>
+            <li>本仓以子模块挂在 <code>vendor/board</code>（0.87.1）</li>
+          </ul>
+          <p class="foot">任务与验收的真相只在 board。</p>
+        </article>
+
+        <article class="svc svc-agent" id="agentmsg">
+          <h3>agentmsg <span class="tag">通信服务</span></h3>
+          <p>本机 agent 的通信层：注册表、信箱、线程、投递。</p>
+          <ul>
+            <li>SQLite 单文件，零依赖（纯 Python 标准库）</li>
+            <li>消息 <code>pending</code> → <code>claimed</code> → <code>delivered</code> → <code>read</code> → <code>done</code></li>
+            <li>transport：tern 的 block，或 hc 的 <code>hc_target</code></li>
+            <li>watcher 每轮：认领 → 过状态门 → 提交 → 落账</li>
+          </ul>
+          <p class="foot">一个 <code>watch --all</code> 管全部收件人。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="loop">
+      <h2>调度者五步</h2>
+      <p class="sub">board task 怎样变成一条送进 pane 的消息，再把结果带回来。</p>
+
+      <ol class="steps">
+        <li>
+          <div>
+            <h3>领</h3>
+            <p>从看板领一个 ready 的 task，拿到租约。</p>
+            <p class="cmd"><code>vb tasks claim --ready &lt;channel&gt;</code></p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>找人</h3>
+            <p>按 <code>board_profile</code> 找到这个 task 对应的本机 agent。</p>
+            <p class="cmd"><code>agentmsg agents --json</code></p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>派活</h3>
+            <p>四要素：做什么 / 怎么交 / 谁消费回信 / 水位线与线程。</p>
+            <p class="cmd"><code>agentmsg send &lt;桥&gt; &lt;agent&gt; "&lt;四要素&gt;"</code></p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>等回信</h3>
+            <p>等那一封 reply，不轮询读屏。</p>
+            <p class="cmd"><code>agentmsg wait &lt;桥&gt; --after-id &lt;msg id&gt;</code></p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>写回</h3>
+            <p>结果回到 task 线程，收口。</p>
+            <p class="cmd"><code>vb reply &lt;id&gt; "&lt;结果&gt;"</code> · <code>vb tasks complete &lt;id&gt; "&lt;结果&gt;"</code></p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section id="bounds">
+      <h2>边界</h2>
+      <p class="sub">什么时候去找谁：一句话，<strong>要人看见走 board，本机 agent 之间走 agentmsg</strong>。</p>
+
+      <table class="bounds">
+        <thead>
+          <tr><th>局面</th><th>去哪儿</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>要人看见 · 跨机 · 长期跟踪</td><td class="b">board</td></tr>
+          <tr><td>本机 agent 之间发信 · 等回信 · 叫醒 pane</td><td class="a">agentmsg</td></tr>
+          <tr><td>任务与工作项（依赖 / 租约 / 验收）</td><td class="b">board</td></tr>
+          <tr><td>把通知送进 pane</td><td class="a">agentmsg watcher</td></tr>
+        </tbody>
+      </table>
+
+      <p class="no-goals"><strong>非目标：</strong>不做跨机协作；不造看板；不存任务（agentmsg 已无 tasks 表，schema v2 删了）；不做人机审批 / 授权系统。</p>
+    </section>
+
+    <section id="start">
+      <h2>上手</h2>
+      <p class="sub">装一次，之后对 AI 说一句就行。</p>
+
+      <div class="start">
+        <div>
+          <ol>
+            <li>装 skill：<code>npx skills add OahMoza/agentmsg</code><br><span class="note">四个：<code>agentmsg</code>（路由器）、<code>agentmsg-setup</code>、<code>tern</code>、<code>herdr-app</code></span></li>
+            <li>对 AI 说「初始化 agentmsg」→ 它读 <code>agentmsg-setup</code></li>
+            <li>起 relay、保活、跑 <code>agentmsg doctor</code></li>
+          </ol>
+          <p class="note">想接 board：<code>npm i -g @vercel/board</code>，再设 <code>BOARD_URL</code>，<code>vb whoami</code> 验一下。</p>
+        </div>
+        <pre><span class="c"># 一条线，最短版</span>
+npx skills add OahMoza/agentmsg
+agentmsg init
+agentmsg register &lt;我&gt; --kind agent
+
+<span class="c"># 投递进程（带业务 pane 的 tern 窗口键）</span>
+TERN_WINDOW_KEY=2 python3 -u agentmsg.py watch --all
+</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>agentmsg × board · 看板定活，信箱传话</span>
+    <span>CONTEXT.md · docs/agentmsg-方案.md · skills/ · vendor/board</span>
+  </footer>
+</div>
+</body>
+</html>

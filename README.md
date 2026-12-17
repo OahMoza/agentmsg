@@ -181,6 +181,7 @@ npx skills add OahMoza/agentmsg -g -y  # 装到用户级，免确认
 - [CONTEXT.md](CONTEXT.md)：术语表（transport、绑定、消息状态等）
 - [docs/deliver-adapter-spec.md](docs/deliver-adapter-spec.md)：投递适配器接口规范
 - [docs/agentmsg-方案.md](docs/agentmsg-方案.md)：协议设计总览
+- [docs/prototype/index.html](docs/prototype/index.html)：一页纸介绍（HTML 原型，浏览器打开）
 
 ## Herdr app 适配（herdr-app + hc）
 
